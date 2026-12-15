@@ -31,7 +31,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -82,19 +82,15 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun HostScreen() {
     val context = LocalContext.current
-    val controller = remember { HostController(context) }
+    val state by HostSession.state.collectAsState()
     var permissionDenied by remember { mutableStateOf(false) }
-
-    DisposableEffect(Unit) {
-        onDispose { controller.close() }
-    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (granted) {
             permissionDenied = false
-            controller.start()
+            HostSession.start(context)
         } else {
             permissionDenied = true
         }
@@ -106,7 +102,7 @@ private fun HostScreen() {
         if (needsLocalNetwork) {
             permissionLauncher.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
         } else {
-            controller.start()
+            HostSession.start(context)
         }
     }
 
@@ -133,20 +129,20 @@ private fun HostScreen() {
             color = Muted,
         )
 
-        when (val state = controller.state) {
+        when (val current = state) {
             is HostUiState.Idle -> IdleContent(
                 permissionDenied = permissionDenied,
                 onHostClick = ::onHostClick,
             )
 
             is HostUiState.Hosting -> HostingContent(
-                state = state,
-                onStop = { controller.stop() },
-                onRefresh = { controller.refreshAddresses() },
+                state = current,
+                onStop = { HostSession.stop(context) },
+                onRefresh = { HostSession.refreshAddresses() },
             )
 
             is HostUiState.Failed -> FailedContent(
-                message = state.message,
+                message = current.message,
                 onRetry = ::onHostClick,
             )
         }

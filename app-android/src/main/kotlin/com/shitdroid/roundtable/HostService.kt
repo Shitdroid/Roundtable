@@ -1,0 +1,177 @@
+package com.shitdroid.roundtable
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+
+import com.shitdroid.roundtable.protocol.DEFAULT_PORT
+import com.shitdroid.roundtable.protocol.PlayerView
+import com.shitdroid.roundtable.server.RoomConfig
+import com.shitdroid.roundtable.server.RoomHub
+import com.shitdroid.roundtable.server.roundtableModule
+import io.ktor.server.cio.CIO
+import io.ktor.server.engine.EmbeddedServer
+import io.ktor.server.engine.embeddedServer
+import java.security.SecureRandom
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+
+class HostService : Service() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var server: EmbeddedServer<*, *>? = null
+    private var playersJob: Job? = null
+    private var hub: RoomHub? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        createNotificationChannel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_START -> startHosting()
+            ACTION_STOP -> {
+                stopHosting()
+                stopSelf()
+            }
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        stopHosting()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun startHosting() {
+        if (server != null || hub != null) return
+        val roomId = randomRoomId()
+        val newHub = RoomHub(roomId)
+        hub = newHub
+        val addresses = NetworkUtils.localIpv4Addresses()
+        HostSession.setState(
+            HostUiState.Hosting(
+                roomId = roomId,
+                port = DEFAULT_PORT,
+                addresses = addresses,
+                players = emptyList(),
+            ),
+        )
+        playersJob = scope.launch {
+            newHub.players.collect { players ->
+                val current = HostSession.state.value
+                if (current is HostUiState.Hosting) {
+                    HostSession.setState(current.copy(players = players))
+                }
+            }
+        }
+        // Foreground notification must be posted within 5 seconds of startForegroundService.
+        startForeground(NOTIFICATION_ID, buildNotification(roomId))
+        acquireWakeLock()
+        scope.launch {
+            try {
+                val appContext = applicationContext
+                val started = embeddedServer(CIO, port = DEFAULT_PORT, host = "0.0.0.0") {
+                    roundtableModule(
+                        config = RoomConfig(roomId = roomId),
+                        assets = AndroidAssetLoader(appContext),
+                        hub = newHub,
+                    )
+                }.start(wait = false)
+                server = started
+            } catch (error: Exception) {
+                HostSession.setState(HostUiState.Failed(error.message ?: "Could not start the host server."))
+                stopSelf()
+            }
+        }
+    }
+
+    private fun stopHosting() {
+        playersJob?.cancel()
+        playersJob = null
+        val current = server
+        server = null
+        if (current != null) {
+            scope.launch { runCatching { current.stop(500, 1500) } }
+        }
+        hub = null
+        releaseWakeLock()
+        HostSession.setState(HostUiState.Idle)
+    }
+
+    private fun acquireWakeLock() {
+        if (wakeLock != null) return
+        val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
+        wakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Roundtable::HostWakeLock").apply {
+            setReferenceCounted(false)
+            acquire()
+        }
+    }
+
+    private fun releaseWakeLock() {
+        wakeLock?.let { if (it.isHeld) it.release() }
+        wakeLock = null
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "Roundtable hosting",
+                NotificationManager.IMPORTANCE_LOW,
+            ).apply { description = "Shown while this phone hosts a room." }
+            manager.createNotificationChannel(channel)
+        }
+    }
+
+    private fun buildNotification(roomId: String): Notification {
+        val stopIntent = Intent(this, HostService::class.java).setAction(ACTION_STOP)
+        val stopPending = PendingIntent.getService(
+            this,
+            0,
+            stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, CHANNEL_ID)
+        } else {
+            Notification.Builder(this)
+        }
+        return builder
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("Room $roomId")
+            .setContentText("Hosting on port $DEFAULT_PORT. Guests connect to this phone's hotspot.")
+            .setOngoing(true)
+            .addAction(android.R.drawable.ic_delete, "Stop hosting", stopPending)
+            .build()
+    }
+
+    private fun randomRoomId(): String {
+        val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        val random = SecureRandom()
+        return buildString { repeat(4) { append(alphabet[random.nextInt(alphabet.length)]) } }
+    }
+
+    companion object {
+        const val ACTION_START = "com.shitdroid.roundtable.action.START_HOSTING"
+        const val ACTION_STOP = "com.shitdroid.roundtable.action.STOP_HOSTING"
+        const val CHANNEL_ID = "roundtable_host"
+        const val NOTIFICATION_ID = 1
+    }
+}

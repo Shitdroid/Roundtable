@@ -1,0 +1,49 @@
+package com.shitdroid.roundtable
+
+import com.shitdroid.roundtable.protocol.PlayerView
+
+import android.content.Context
+import android.content.Intent
+import androidx.compose.runtime.getValue
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+sealed interface HostUiState {
+    data object Idle : HostUiState
+
+    data class Hosting(
+        val roomId: String,
+        val port: Int,
+        val addresses: List<String>,
+        val players: List<PlayerView>,
+    ) : HostUiState
+
+    data class Failed(val message: String) : HostUiState
+}
+
+object HostSession {
+    private val _state = MutableStateFlow<HostUiState>(HostUiState.Idle)
+    val state: StateFlow<HostUiState> = _state.asStateFlow()
+
+    internal fun setState(value: HostUiState) {
+        _state.value = value
+    }
+
+    fun start(context: Context) {
+        val intent = Intent(context, HostService::class.java).setAction(HostService.ACTION_START)
+        context.startForegroundService(intent)
+    }
+
+    fun stop(context: Context) {
+        val intent = Intent(context, HostService::class.java).setAction(HostService.ACTION_STOP)
+        context.startService(intent)
+    }
+
+    fun refreshAddresses() {
+        val current = _state.value
+        if (current is HostUiState.Hosting) {
+            _state.value = current.copy(addresses = NetworkUtils.localIpv4Addresses())
+        }
+    }
+}
