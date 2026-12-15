@@ -162,7 +162,7 @@ private fun IdleContent(permissionDenied: Boolean, onHostClick: () -> Unit) {
         color = Ink,
     )
     Text(
-        text = "Host a room on this phone. Guests join with their own phone over the same Wi-Fi. No internet and no account needed.",
+        text = "Host a room on this phone. Guests join with their own phone over this phone's hotspot (or same Wi-Fi). No internet and no account needed.",
         fontSize = 15.sp,
         color = Muted,
     )
@@ -211,7 +211,7 @@ private fun HostingContent(
                 color = Color.White,
             )
             Text(
-                text = "Server running on port ${state.port}. Guests must be on the same Wi-Fi or hotspot.",
+                text = "Server running on port ${state.port}. Guests must connect to this phone's hotspot, or the same Wi-Fi if device-to-device works.",
                 fontSize = 13.sp,
                 color = Color(0xFFE1F1E3),
             )
@@ -219,8 +219,8 @@ private fun HostingContent(
     }
 
     Text("Guest links", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Ink)
-    if (state.addresses.isEmpty()) {
-        NoticeCard("No Wi-Fi address found. Connect this phone to Wi-Fi or start a hotspot, then refresh.")
+            if (state.addresses.isEmpty()) {
+        NoticeCard("No address found. Turn on this phone's hotspot (or connect to Wi-Fi), then refresh.")
     } else {
         state.addresses.forEach { address ->
             SelectionContainer {
@@ -238,7 +238,7 @@ private fun HostingContent(
         }
     }
     Text(
-        text = "Guests: connect to the same Wi-Fi first, then open the link in the browser. QR codes come next.",
+        text = "Guests: connect to this phone's hotspot first. Same-Wi-Fi may be blocked by the router. QR codes come next.",
         fontSize = 13.sp,
         color = Muted,
     )

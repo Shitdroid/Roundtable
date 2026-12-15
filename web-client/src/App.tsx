@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { MAX_SEATS, PROTOCOL_VERSION, type ClientMessage, type PlayerView, type ServerMessage } from './protocol'
 
-type Status = 'idle' | 'connecting' | 'joined' | 'disconnected'
+type Status = 'idle' | 'connecting' | 'joined' | 'reconnecting'
+
+const NAME_KEY = 'roundtable.guestName'
 
 function roomIdFromPath(): string {
   const match = window.location.pathname.match(/^\/r\/([A-Za-z0-9]+)\/?$/)
@@ -9,15 +11,38 @@ function roomIdFromPath(): string {
   return 'LOBBY'
 }
 
+function loadSavedName(): string {
+  try {
+    return window.localStorage.getItem(NAME_KEY) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+function saveName(name: string) {
+  try {
+    window.localStorage.setItem(NAME_KEY, name)
+  } catch {
+    // Ignore storage errors; reconnect still works in-memory.
+  }
+}
+
 export default function App() {
   const roomId = roomIdFromPath()
-  const [name, setName] = useState('')
+  const [name, setName] = useState(loadSavedName)
   const [status, setStatus] = useState<Status>('idle')
   const [seatId, setSeatId] = useState<string | null>(null)
   const [players, setPlayers] = useState<PlayerView[]>([])
   const [error, setError] = useState<string | null>(null)
+  const [attempt, setAttempt] = useState(0)
+
   const socketRef = useRef<WebSocket | null>(null)
   const heartbeatRef = useRef<number | null>(null)
+  const reconnectTimerRef = useRef<number | null>(null)
+  const nameRef = useRef<string>('')
+  const shouldReconnectRef = useRef(false)
+  const hasJoinedRef = useRef(false)
+  const attemptRef = useRef(0)
 
   function clearHeartbeat() {
     if (heartbeatRef.current !== null) {
@@ -26,30 +51,49 @@ export default function App() {
     }
   }
 
-  useEffect(() => {
-    return () => {
-      clearHeartbeat()
-      socketRef.current?.close()
+  function clearReconnectTimer() {
+    if (reconnectTimerRef.current !== null) {
+      window.clearTimeout(reconnectTimerRef.current)
+      reconnectTimerRef.current = null
     }
-  }, [])
+  }
 
-  function join() {
-    const trimmed = name.trim()
-    if (!trimmed || status === 'connecting') return
+  function closeSocket() {
+    clearHeartbeat()
+    const socket = socketRef.current
+    socketRef.current = null
+    if (socket && socket.readyState === WebSocket.OPEN) {
+      socket.close()
+    }
+  }
 
+  function scheduleReconnect() {
+    if (!shouldReconnectRef.current || !nameRef.current) return
+    clearReconnectTimer()
+    const nextAttempt = attemptRef.current + 1
+    attemptRef.current = nextAttempt
+    setAttempt(nextAttempt)
+    setStatus('reconnecting')
+    const delay = Math.min(1000 * Math.pow(2, Math.min(nextAttempt - 1, 4)), 16000)
+    reconnectTimerRef.current = window.setTimeout(() => {
+      openSocket(nameRef.current)
+    }, delay)
+  }
+
+  function openSocket(displayName: string) {
+    closeSocket()
     setError(null)
-    setStatus('connecting')
     const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws'
     const socket = new WebSocket(`${scheme}://${window.location.host}/ws`)
     socketRef.current = socket
-    let hasJoined = false
+    hasJoinedRef.current = false
 
     socket.onopen = () => {
       const message: ClientMessage = {
         v: PROTOCOL_VERSION,
         type: 'JOIN',
         requestId: 'join-1',
-        join: { name: trimmed, roomId },
+        join: { name: displayName, roomId },
       }
       socket.send(JSON.stringify(message))
       heartbeatRef.current = window.setInterval(() => {
@@ -57,7 +101,7 @@ export default function App() {
           const beat: ClientMessage = { v: PROTOCOL_VERSION, type: 'HEARTBEAT' }
           socket.send(JSON.stringify(beat))
         }
-      }, 20000)
+      }, 15000)
     }
 
     socket.onmessage = (event) => {
@@ -68,36 +112,132 @@ export default function App() {
         return
       }
       if (message.type === 'JOINED' && message.joined) {
-        hasJoined = true
+        hasJoinedRef.current = true
         setSeatId(message.joined.seatId)
         setStatus('joined')
+        attemptRef.current = 0
+        setAttempt(0)
       } else if (message.type === 'VIEW' && message.view) {
         setPlayers(message.view.players)
       } else if (message.type === 'ERROR') {
         setError(message.error?.message ?? 'Something went wrong.')
-        if (!hasJoined) {
-          clearHeartbeat()
-          socket.close()
-          setStatus('idle')
+        if (!hasJoinedRef.current) {
+          closeSocket()
+          if (shouldReconnectRef.current) {
+            scheduleReconnect()
+          } else {
+            setStatus('idle')
+          }
         }
       }
     }
 
     socket.onerror = () => {
-      if (!hasJoined) {
-        setError('Could not reach the host. Check that you are on the same Wi-Fi.')
+      if (!hasJoinedRef.current) {
+        setError('Could not reach the host. Check that you are on the same network as the host.')
       }
     }
 
     socket.onclose = () => {
       clearHeartbeat()
-      if (hasJoined) {
-        setStatus('disconnected')
+      if (hasJoinedRef.current) {
+        hasJoinedRef.current = false
+        setSeatId(null)
+        if (shouldReconnectRef.current) {
+          scheduleReconnect()
+        } else {
+          setStatus('idle')
+        }
       } else {
-        setStatus((previous) => (previous === 'connecting' ? 'idle' : previous))
+        if (shouldReconnectRef.current && nameRef.current) {
+          scheduleReconnect()
+        } else {
+          setStatus((previous) => (previous === 'connecting' ? 'idle' : previous))
+        }
       }
     }
   }
+
+  function join() {
+    const trimmed = name.trim()
+    if (!trimmed || status === 'connecting') return
+
+    nameRef.current = trimmed
+    shouldReconnectRef.current = true
+    saveName(trimmed)
+    setError(null)
+    setStatus('connecting')
+    attemptRef.current = 0
+    setAttempt(0)
+    openSocket(trimmed)
+  }
+
+  function reconnectNow() {
+    if (!nameRef.current) return
+    clearReconnectTimer()
+    setError(null)
+    setStatus('connecting')
+    openSocket(nameRef.current)
+  }
+
+  function stopReconnecting() {
+    shouldReconnectRef.current = false
+    clearReconnectTimer()
+    closeSocket()
+    setStatus('idle')
+    setSeatId(null)
+    setPlayers([])
+  }
+
+  function changeName() {
+    shouldReconnectRef.current = false
+    clearReconnectTimer()
+    closeSocket()
+    setStatus('idle')
+    setSeatId(null)
+    setPlayers([])
+    setError(null)
+    try {
+      window.localStorage.removeItem(NAME_KEY)
+    } catch {
+      // Ignore.
+    }
+    setName('')
+    nameRef.current = ''
+  }
+
+  useEffect(() => {
+    const saved = loadSavedName()
+    if (saved) {
+      setName(saved)
+      nameRef.current = saved
+    }
+    return () => {
+      shouldReconnectRef.current = false
+      clearReconnectTimer()
+      closeSocket()
+    }
+  }, [])
+
+  useEffect(() => {
+    function onVisibility() {
+      if (document.visibilityState !== 'visible') return
+      if (shouldReconnectRef.current && nameRef.current && status !== 'joined' && status !== 'connecting') {
+        reconnectNow()
+      }
+    }
+    function onOnline() {
+      if (shouldReconnectRef.current && nameRef.current && status !== 'joined') {
+        reconnectNow()
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('online', onOnline)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('online', onOnline)
+    }
+  }, [status])
 
   const myName = players.find((player) => player.seatId === seatId)?.name
 
@@ -114,7 +254,7 @@ export default function App() {
           <span className="chip">Local network</span>
         </div>
 
-        {status !== 'joined' && status !== 'disconnected' ? (
+        {status === 'idle' || status === 'connecting' ? (
           <form
             className="form"
             onSubmit={(event) => {
@@ -159,12 +299,31 @@ export default function App() {
                 </li>
               ))}
             </ul>
+            <button type="button" className="primary" onClick={changeName}>
+              Use a different name
+            </button>
           </div>
         ) : null}
 
-        {status === 'disconnected' ? (
-          <p className="notice">Connection lost. Check that the host phone still shows this room, then reload this page.</p>
+        {status === 'reconnecting' ? (
+          <div className="joined">
+            <p className="notice">
+              Connection lost. Reconnecting automatically (try {attempt})…
+            </p>
+            <div className="row">
+              <button type="button" className="primary" onClick={reconnectNow}>
+                Reconnect now
+              </button>
+              <button type="button" className="primary" onClick={stopReconnecting}>
+                Stop
+              </button>
+            </div>
+            <button type="button" className="primary" onClick={changeName}>
+              Use a different name
+            </button>
+          </div>
         ) : null}
+
         {error ? (
           <p className="notice" role="alert">
             {error}
@@ -172,7 +331,9 @@ export default function App() {
         ) : null}
       </section>
 
-      <p className="hint">Lobby test only. Games are not playable yet. Keep this page open while the host keeps the room open.</p>
+      <p className="hint">
+        Lobby test only. Games are not playable yet. Keep this page open while the host keeps the room open. Your name is saved on this phone, so a dropped connection rejoins on its own.
+      </p>
     </main>
   )
 }

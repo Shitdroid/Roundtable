@@ -74,7 +74,7 @@ The debug APK is written to `app-android/build/outputs/apk/debug/app-android-deb
 5. On the guest phone, open the shown `http://<host-ip>:8080/r/<code>` link in the browser.
 6. Allow the browser's local network permission if it appears. Enter a name and tap **Join room**.
 
-Limits of this spike: the server runs only while the app is visible and the screen stays on. Plain HTTP is used, so only use trusted private networks. The host phone must be reachable from the guest phone; guest-isolated Wi-Fi blocks this.
+Limits of this spike: the server runs only while the app is visible and the screen stays on. Plain HTTP is used, so only use trusted private networks. The host phone must be reachable from the guest phone; guest-isolated Wi-Fi blocks this. Guests auto-reconnect after a dropped connection and keep their name on this phone. For the most reliable setup, have guests join this phone's hotspot.
 
 ## Testing
 
