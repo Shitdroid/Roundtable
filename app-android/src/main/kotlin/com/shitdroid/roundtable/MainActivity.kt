@@ -171,8 +171,9 @@ private fun IdleContent(permissionDenied: Boolean, onHostClick: () -> Unit) {
         NoticeCard("Local network permission is needed. Allow it in Settings, then try again.")
     }
     NoticeCard(
-        "Spike build: guests can join the lobby, but games are not playable yet. " +
-            "Keep this screen on while hosting.",
+        "The host runs in the background with a wake lock. " +
+            "The host can also play by opening the room link in a browser. " +
+            "Secrets stay hidden on this phone until the reveal.",
     )
 }
 
@@ -284,7 +285,7 @@ private fun HostingContent(
                         .padding(horizontal = 11.dp, vertical = 6.dp),
                 )
                 Text(
-                    text = if (index == 0) "${player.name} · Host" else player.name,
+                    text = player.name,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = Ink,

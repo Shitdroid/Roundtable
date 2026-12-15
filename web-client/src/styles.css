@@ -8,6 +8,9 @@
   --line: #dfe5d9;
   --mint: #dfeecb;
   --notice: #f9e8bd;
+  --lav: #e7def7;
+  --pink: #ffdecf;
+  --blue: #dce8ff;
 }
 
 * {
@@ -119,7 +122,7 @@ button:focus-visible {
 }
 
 button.primary {
-  min-height: 48px;
+  min-height: 46px;
   border: 0;
   border-radius: 13px;
   background: var(--green);
@@ -127,7 +130,20 @@ button.primary {
   font: inherit;
   font-size: 16px;
   font-weight: 800;
-  padding: 12px 16px;
+  padding: 11px 14px;
+  cursor: pointer;
+}
+
+button.secondary {
+  min-height: 46px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: #ffffff;
+  color: var(--ink);
+  font: inherit;
+  font-size: 16px;
+  font-weight: 800;
+  padding: 11px 14px;
   cursor: pointer;
 }
 
@@ -191,4 +207,35 @@ button.primary:disabled {
   margin: 0;
   font-size: 12px;
   color: var(--muted);
+}
+
+.secret {
+  background: var(--lav);
+  border-radius: 20px;
+  padding: 20px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-height: 150px;
+  justify-content: center;
+}
+
+.secret strong {
+  font-size: 24px;
+  letter-spacing: -0.6px;
+}
+
+.progress {
+  height: 7px;
+  border-radius: 8px;
+  background: #e5eadf;
+  overflow: hidden;
+}
+
+.progress span {
+  display: block;
+  height: 100%;
+  background: var(--green);
+  border-radius: 8px;
 }

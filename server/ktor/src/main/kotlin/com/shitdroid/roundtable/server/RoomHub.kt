@@ -323,15 +323,22 @@ class RoomHub(
     }
 
     private fun updateHostGameLocked() {
+        // The host phone is not trusted with secrets during a round. It learns
+        // the target, the guess values and the winner only after the reveal.
+        val revealed = roundState == "REVEALED"
         _hostGame.value = HostGameView(
             roundState = roundState,
-            target = target,
+            target = if (revealed) target else null,
             guessedSeatIds = guesses.keys.toList(),
-            guesses = guesses.map { (seatId, value) ->
-                val name = seats[seatId]?.name ?: seatId
-                GuessView(seatId, name, value)
+            guesses = if (revealed) {
+                guesses.map { (seatId, value) ->
+                    val name = seats[seatId]?.name ?: seatId
+                    GuessView(seatId, name, value)
+                }
+            } else {
+                emptyList()
             },
-            winnerSeatId = winnerSeatId,
+            winnerSeatId = if (revealed) winnerSeatId else null,
         )
     }
 
