@@ -15,6 +15,7 @@ import com.shitdroid.roundtable.protocol.DEFAULT_PORT
 import com.shitdroid.roundtable.protocol.PlayerView
 import com.shitdroid.roundtable.server.RoomConfig
 import com.shitdroid.roundtable.server.RoomHub
+import com.shitdroid.roundtable.server.RoomSnapshot
 import com.shitdroid.roundtable.server.roundtableModule
 import io.ktor.server.cio.CIO
 import io.ktor.server.engine.EmbeddedServer
@@ -26,6 +27,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
 
 class HostService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -86,7 +88,11 @@ class HostService : Service() {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val roomId = prefs.getString(KEY_LAST_ROOM, null) ?: randomRoomId()
         prefs.edit().putString(KEY_LAST_ROOM, roomId).apply()
-        val newHub = RoomHub(roomId)
+        val snapshotJson = prefs.getString(KEY_SNAPSHOT, null)
+        val snapshot = snapshotJson?.let { raw ->
+            runCatching { Json.decodeFromString(RoomSnapshot.serializer(), raw) }.getOrNull()
+        }?.takeIf { it.roomId == roomId }
+        val newHub = RoomHub(roomId, snapshot = snapshot)
         hub = newHub
         val addresses = NetworkUtils.localIpv4Addresses()
         HostSession.setState(
@@ -103,6 +109,7 @@ class HostService : Service() {
                 if (current is HostUiState.Hosting) {
                     HostSession.setState(current.copy(players = players))
                 }
+                saveSnapshot(newHub, prefs)
             }
         }
         gameJob = scope.launch {
@@ -119,6 +126,7 @@ class HostService : Service() {
                         ),
                     )
                 }
+                saveSnapshot(newHub, prefs)
             }
         }
         // Foreground notification must be posted within 5 seconds of startForegroundService.
@@ -205,6 +213,12 @@ class HostService : Service() {
             .build()
     }
 
+    private suspend fun saveSnapshot(hub: RoomHub, prefs: android.content.SharedPreferences) {
+        val snapshot = hub.snapshot()
+        val raw = Json.encodeToString(RoomSnapshot.serializer(), snapshot)
+        prefs.edit().putString(KEY_SNAPSHOT, raw).apply()
+    }
+
     private fun randomRoomId(): String {
         val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
         val random = SecureRandom()
@@ -219,5 +233,6 @@ class HostService : Service() {
         const val NOTIFICATION_ID = 1
         const val PREFS_NAME = "roundtable_host"
         const val KEY_LAST_ROOM = "last_room_id"
+        const val KEY_SNAPSHOT = "room_snapshot"
     }
 }

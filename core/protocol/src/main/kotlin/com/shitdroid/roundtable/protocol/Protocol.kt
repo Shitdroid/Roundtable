@@ -36,6 +36,7 @@ data class ClientMessage(
 data class JoinPayload(
     val name: String,
     val roomId: String,
+    val token: String? = null,
 )
 
 @Serializable
@@ -48,6 +49,7 @@ data class JoinedPayload(
     val seatId: String,
     val displayName: String,
     val roomId: String,
+    val token: String,
 )
 
 @Serializable

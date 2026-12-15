@@ -8,6 +8,7 @@ export interface ClientMessage {
   join?: {
     name: string
     roomId: string
+    token?: string
   }
   guess?: {
     value: number
@@ -33,6 +34,7 @@ export interface ServerMessage {
     seatId: string
     displayName: string
     roomId: string
+    token: string
   }
   view?: {
     roomId: string

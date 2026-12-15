@@ -19,13 +19,36 @@ import io.ktor.websocket.Frame
 import io.ktor.websocket.close
 import io.ktor.websocket.readText
 import java.net.URI
+import java.util.UUID
 import kotlin.random.Random
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+
+@Serializable
+data class SeatSnapshot(
+    val id: String,
+    val name: String,
+    val token: String,
+    val guess: Int? = null,
+    val connected: Boolean = false,
+)
+
+@Serializable
+data class RoomSnapshot(
+    val roomId: String,
+    val nextSeatNumber: Int,
+    val revision: Long,
+    val roundState: String,
+    val target: Int? = null,
+    val guesses: Map<String, Int> = emptyMap(),
+    val winnerSeatId: String? = null,
+    val seats: List<SeatSnapshot> = emptyList(),
+)
 
 data class HostGameView(
     val roundState: String,
@@ -38,12 +61,22 @@ data class HostGameView(
 class RoomHub(
     val roomId: String,
     private val maxSeats: Int = MAX_SEATS,
+    snapshot: RoomSnapshot? = null,
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
     }
     private val mutex = Mutex()
+
+    private class Seat(
+        val id: String,
+        var name: String,
+        var token: String,
+        var session: DefaultWebSocketServerSession? = null,
+        var connected: Boolean = false,
+    )
+
     private val seats = LinkedHashMap<String, Seat>()
     private var revision = 0L
     private var nextSeatNumber = 0
@@ -61,11 +94,50 @@ class RoomHub(
     )
     val hostGame: StateFlow<HostGameView> = _hostGame.asStateFlow()
 
-    private class Seat(
-        val id: String,
-        val name: String,
-        val session: DefaultWebSocketServerSession,
-    )
+    init {
+        if (snapshot != null && snapshot.roomId == roomId) {
+            nextSeatNumber = snapshot.nextSeatNumber
+            revision = snapshot.revision
+            roundState = snapshot.roundState
+            target = snapshot.target
+            winnerSeatId = snapshot.winnerSeatId
+            guesses.clear()
+            guesses.putAll(snapshot.guesses)
+            seats.clear()
+            snapshot.seats.forEach { seatSnapshot ->
+                seats[seatSnapshot.id] = Seat(
+                    id = seatSnapshot.id,
+                    name = seatSnapshot.name,
+                    token = seatSnapshot.token,
+                    session = null,
+                    connected = false,
+                )
+                if (seatSnapshot.guess != null) guesses[seatSnapshot.id] = seatSnapshot.guess
+            }
+            updateHostGameLocked()
+        }
+    }
+
+    suspend fun snapshot(): RoomSnapshot = mutex.withLock {
+        RoomSnapshot(
+            roomId = roomId,
+            nextSeatNumber = nextSeatNumber,
+            revision = revision,
+            roundState = roundState,
+            target = target,
+            guesses = guesses.toMap(),
+            winnerSeatId = winnerSeatId,
+            seats = seats.values.map { seat ->
+                SeatSnapshot(
+                    id = seat.id,
+                    name = seat.name,
+                    token = seat.token,
+                    guess = guesses[seat.id],
+                    connected = seat.connected,
+                )
+            },
+        )
+    }
 
     suspend fun handle(session: DefaultWebSocketServerSession, call: ApplicationCall) {
         if (!isSameOrigin(call)) {
@@ -75,6 +147,7 @@ class RoomHub(
         }
 
         var seatId: String? = null
+        var leftVoluntarily = false
         try {
             for (frame in session.incoming) {
                 if (frame !is Frame.Text) continue
@@ -110,27 +183,63 @@ class RoomHub(
                             )
                             continue
                         }
-                        val newSeatId = mutex.withLock {
-                            if (seats.size >= maxSeats) {
-                                null
+
+                        var outcomeSeatId: String? = null
+                        var outcomeToken: String? = null
+                        var outcomeName: String? = null
+                        var duplicate = false
+                        var roomFull = false
+
+                        mutex.withLock {
+                            val token = join.token
+                            val existing = if (token != null) {
+                                seats.values.firstOrNull { it.token == token }
                             } else {
-                                val id = "s${++nextSeatNumber}"
-                                seats[id] = Seat(id, name, session)
-                                _players.value = seats.values.map { PlayerView(it.id, it.name) }
-                                id
+                                null
+                            }
+                            if (existing != null) {
+                                if (existing.connected) {
+                                    duplicate = true
+                                } else {
+                                    existing.session = session
+                                    existing.connected = true
+                                    existing.name = name
+                                    outcomeSeatId = existing.id
+                                    outcomeToken = existing.token
+                                    outcomeName = existing.name
+                                    _players.value = connectedPlayersLocked()
+                                }
+                            } else {
+                                if (connectedCountLocked() >= maxSeats) {
+                                    roomFull = true
+                                } else {
+                                    val id = "s${++nextSeatNumber}"
+                                    val newToken = newToken()
+                                    seats[id] = Seat(id, name, newToken, session, true)
+                                    outcomeSeatId = id
+                                    outcomeToken = newToken
+                                    outcomeName = name
+                                    _players.value = connectedPlayersLocked()
+                                }
                             }
                         }
-                        if (newSeatId == null) {
+
+                        if (duplicate) {
+                            sendError(session, message.requestId, "ALREADY_CONNECTED", "This seat is already connected.")
+                            continue
+                        }
+                        if (roomFull) {
                             sendError(session, message.requestId, "ROOM_FULL", "This room is full.")
                             continue
                         }
-                        seatId = newSeatId
+                        val joinedId = outcomeSeatId ?: continue
+                        seatId = joinedId
                         send(
                             session,
                             ServerMessage(
                                 type = MessageType.JOINED,
                                 requestId = message.requestId,
-                                joined = JoinedPayload(newSeatId, name, roomId),
+                                joined = JoinedPayload(joinedId, outcomeName ?: name, roomId, outcomeToken ?: ""),
                             ),
                         )
                         broadcastView()
@@ -139,7 +248,8 @@ class RoomHub(
                     MessageType.LEAVE -> {
                         val id = seatId ?: continue
                         seatId = null
-                        removeSeat(id, session)
+                        leftVoluntarily = true
+                        removeSeatPermanent(id, session)
                     }
 
                     MessageType.HEARTBEAT -> sendView(session)
@@ -153,6 +263,8 @@ class RoomHub(
                         }
                         val accepted = mutex.withLock {
                             if (roundState != "GUESSING") return@withLock false
+                            val seat = seats[id]
+                            if (seat == null || !seat.connected) return@withLock false
                             if (id in guesses) return@withLock false
                             guesses[id] = value
                             updateHostGameLocked()
@@ -165,7 +277,10 @@ class RoomHub(
                 }
             }
         } finally {
-            seatId?.let { removeSeat(it, session) }
+            val id = seatId
+            if (id != null && !leftVoluntarily) {
+                disconnectSeat(id, session)
+            }
         }
     }
 
@@ -220,32 +335,20 @@ class RoomHub(
         )
     }
 
+    private fun connectedPlayersLocked(): List<PlayerView> =
+        seats.values.filter { it.connected }.map { PlayerView(it.id, it.name) }
+
+    private fun connectedCountLocked(): Int = seats.values.count { it.connected }
+
+    private fun newToken(): String = UUID.randomUUID().toString().replace("-", "")
+
     private suspend fun broadcastView() {
         val targets: List<DefaultWebSocketServerSession>
         val view: ViewPayload
         mutex.withLock {
             revision += 1
-            val publicTarget = if (roundState == "REVEALED") target else null
-            val publicGuesses = if (roundState == "REVEALED") {
-                guesses.map { (seatId, value) ->
-                    GuessView(seatId, seats[seatId]?.name ?: seatId, value)
-                }
-            } else {
-                emptyList()
-            }
-            view = ViewPayload(
-                roomId = roomId,
-                revision = revision,
-                phase = "LOBBY",
-                maxSeats = maxSeats,
-                players = seats.values.map { PlayerView(it.id, it.name) },
-                roundState = roundState,
-                guessedSeatIds = guesses.keys.toList(),
-                target = publicTarget,
-                guesses = publicGuesses,
-                winnerSeatId = if (roundState == "REVEALED") winnerSeatId else null,
-            )
-            targets = seats.values.map { it.session }
+            view = buildViewLocked()
+            targets = seats.values.mapNotNull { it.session }
         }
         val message = ServerMessage(type = MessageType.VIEW, view = view)
         targets.forEach { session ->
@@ -254,38 +357,40 @@ class RoomHub(
     }
 
     private suspend fun sendView(session: DefaultWebSocketServerSession) {
-        val view: ViewPayload = mutex.withLock {
-            val publicTarget = if (roundState == "REVEALED") target else null
-            val publicGuesses = if (roundState == "REVEALED") {
-                guesses.map { (seatId, value) ->
-                    GuessView(seatId, seats[seatId]?.name ?: seatId, value)
-                }
-            } else {
-                emptyList()
-            }
-            ViewPayload(
-                roomId = roomId,
-                revision = revision,
-                phase = "LOBBY",
-                maxSeats = maxSeats,
-                players = seats.values.map { PlayerView(it.id, it.name) },
-                roundState = roundState,
-                guessedSeatIds = guesses.keys.toList(),
-                target = publicTarget,
-                guesses = publicGuesses,
-                winnerSeatId = if (roundState == "REVEALED") winnerSeatId else null,
-            )
-        }
+        val view: ViewPayload = mutex.withLock { buildViewLocked() }
         send(session, ServerMessage(type = MessageType.VIEW, view = view))
     }
 
-    private suspend fun removeSeat(seatId: String, session: DefaultWebSocketServerSession) {
+    private fun buildViewLocked(): ViewPayload {
+        val publicTarget = if (roundState == "REVEALED") target else null
+        val publicGuesses = if (roundState == "REVEALED") {
+            guesses.map { (seatId, value) ->
+                GuessView(seatId, seats[seatId]?.name ?: seatId, value)
+            }
+        } else {
+            emptyList()
+        }
+        return ViewPayload(
+            roomId = roomId,
+            revision = revision,
+            phase = "LOBBY",
+            maxSeats = maxSeats,
+            players = connectedPlayersLocked(),
+            roundState = roundState,
+            guessedSeatIds = guesses.keys.toList(),
+            target = publicTarget,
+            guesses = publicGuesses,
+            winnerSeatId = if (roundState == "REVEALED") winnerSeatId else null,
+        )
+    }
+
+    private suspend fun removeSeatPermanent(seatId: String, session: DefaultWebSocketServerSession) {
         val removed = mutex.withLock {
             val seat = seats[seatId]
             if (seat != null && seat.session === session) {
                 seats.remove(seatId)
                 guesses.remove(seatId)
-                _players.value = seats.values.map { PlayerView(it.id, it.name) }
+                _players.value = connectedPlayersLocked()
                 updateHostGameLocked()
                 true
             } else {
@@ -293,6 +398,21 @@ class RoomHub(
             }
         }
         if (removed) broadcastView()
+    }
+
+    private suspend fun disconnectSeat(seatId: String, session: DefaultWebSocketServerSession) {
+        val changed = mutex.withLock {
+            val seat = seats[seatId]
+            if (seat != null && seat.session === session && seat.connected) {
+                seat.connected = false
+                seat.session = null
+                _players.value = connectedPlayersLocked()
+                true
+            } else {
+                false
+            }
+        }
+        if (changed) broadcastView()
     }
 
     private suspend fun send(session: DefaultWebSocketServerSession, message: ServerMessage) {

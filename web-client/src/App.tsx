@@ -4,6 +4,7 @@ import { MAX_SEATS, PROTOCOL_VERSION, type ClientMessage, type PlayerView, type 
 type Status = 'idle' | 'connecting' | 'joined' | 'reconnecting'
 
 const NAME_KEY = 'roundtable.guestName'
+const TOKEN_KEY = 'roundtable.guestToken'
 
 function roomIdFromPath(): string {
   const match = window.location.pathname.match(/^\/r\/([A-Za-z0-9]+)\/?$/)
@@ -16,6 +17,30 @@ function loadSavedName(): string {
     return window.localStorage.getItem(NAME_KEY) ?? ''
   } catch {
     return ''
+  }
+}
+
+function loadSavedToken(): string {
+  try {
+    return window.localStorage.getItem(TOKEN_KEY) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+function saveToken(token: string) {
+  try {
+    window.localStorage.setItem(TOKEN_KEY, token)
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+function clearToken() {
+  try {
+    window.localStorage.removeItem(TOKEN_KEY)
+  } catch {
+    // Ignore.
   }
 }
 
@@ -46,6 +71,7 @@ export default function App() {
   const heartbeatRef = useRef<number | null>(null)
   const reconnectTimerRef = useRef<number | null>(null)
   const nameRef = useRef<string>('')
+  const tokenRef = useRef<string>(loadSavedToken())
   const shouldReconnectRef = useRef(false)
   const hasJoinedRef = useRef(false)
   const attemptRef = useRef(0)
@@ -99,7 +125,7 @@ export default function App() {
         v: PROTOCOL_VERSION,
         type: 'JOIN',
         requestId: 'join-1',
-        join: { name: displayName, roomId },
+        join: { name: displayName, roomId, token: tokenRef.current || undefined },
       }
       socket.send(JSON.stringify(message))
       heartbeatRef.current = window.setInterval(() => {
@@ -120,6 +146,8 @@ export default function App() {
       if (message.type === 'JOINED' && message.joined) {
         hasJoinedRef.current = true
         setSeatId(message.joined.seatId)
+        tokenRef.current = message.joined.token
+        saveToken(message.joined.token)
         setStatus('joined')
         attemptRef.current = 0
         setAttempt(0)
@@ -228,6 +256,8 @@ export default function App() {
     } catch {
       // Ignore.
     }
+    clearToken()
+    tokenRef.current = ''
     setName('')
     nameRef.current = ''
   }
@@ -238,6 +268,7 @@ export default function App() {
       setName(saved)
       nameRef.current = saved
     }
+    tokenRef.current = loadSavedToken()
     return () => {
       shouldReconnectRef.current = false
       clearReconnectTimer()
