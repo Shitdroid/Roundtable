@@ -3,17 +3,26 @@ export const MAX_SEATS = 20
 
 export interface ClientMessage {
   v: number
-  type: 'JOIN' | 'LEAVE' | 'HEARTBEAT'
+  type: 'JOIN' | 'LEAVE' | 'HEARTBEAT' | 'GUESS'
   requestId?: string
   join?: {
     name: string
     roomId: string
+  }
+  guess?: {
+    value: number
   }
 }
 
 export interface PlayerView {
   seatId: string
   name: string
+}
+
+export interface GuessView {
+  seatId: string
+  name: string
+  value: number
 }
 
 export interface ServerMessage {
@@ -31,6 +40,11 @@ export interface ServerMessage {
     phase: string
     maxSeats: number
     players: PlayerView[]
+    roundState?: string
+    guessedSeatIds?: string[]
+    target?: number | null
+    guesses?: GuessView[]
+    winnerSeatId?: string | null
   }
   error?: {
     code: string

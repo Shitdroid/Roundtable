@@ -15,6 +15,7 @@ object MessageType {
     const val JOIN = "JOIN"
     const val LEAVE = "LEAVE"
     const val HEARTBEAT = "HEARTBEAT"
+    const val GUESS = "GUESS"
 
     // Server -> client
     const val JOINED = "JOINED"
@@ -28,12 +29,18 @@ data class ClientMessage(
     val type: String,
     val requestId: String? = null,
     val join: JoinPayload? = null,
+    val guess: GuessPayload? = null,
 )
 
 @Serializable
 data class JoinPayload(
     val name: String,
     val roomId: String,
+)
+
+@Serializable
+data class GuessPayload(
+    val value: Int,
 )
 
 @Serializable
@@ -50,12 +57,24 @@ data class PlayerView(
 )
 
 @Serializable
+data class GuessView(
+    val seatId: String,
+    val name: String,
+    val value: Int,
+)
+
+@Serializable
 data class ViewPayload(
     val roomId: String,
     val revision: Long,
     val phase: String,
     val maxSeats: Int,
     val players: List<PlayerView>,
+    val roundState: String = "LOBBY",
+    val guessedSeatIds: List<String> = emptyList(),
+    val target: Int? = null,
+    val guesses: List<GuessView> = emptyList(),
+    val winnerSeatId: String? = null,
 )
 
 @Serializable

@@ -33,6 +33,12 @@ export default function App() {
   const [status, setStatus] = useState<Status>('idle')
   const [seatId, setSeatId] = useState<string | null>(null)
   const [players, setPlayers] = useState<PlayerView[]>([])
+  const [roundState, setRoundState] = useState<string>('LOBBY')
+  const [guessedSeatIds, setGuessedSeatIds] = useState<string[]>([])
+  const [target, setTarget] = useState<number | null>(null)
+  const [guesses, setGuesses] = useState<{ seatId: string; name: string; value: number }[]>([])
+  const [winnerSeatId, setWinnerSeatId] = useState<string | null>(null)
+  const [guessValue, setGuessValue] = useState<string>('')
   const [error, setError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
 
@@ -119,6 +125,11 @@ export default function App() {
         setAttempt(0)
       } else if (message.type === 'VIEW' && message.view) {
         setPlayers(message.view.players)
+        setRoundState(message.view.roundState ?? 'LOBBY')
+        setGuessedSeatIds(message.view.guessedSeatIds ?? [])
+        setTarget(message.view.target ?? null)
+        setGuesses(message.view.guesses ?? [])
+        setWinnerSeatId(message.view.winnerSeatId ?? null)
       } else if (message.type === 'ERROR') {
         setError(message.error?.message ?? 'Something went wrong.')
         if (!hasJoinedRef.current) {
@@ -187,6 +198,21 @@ export default function App() {
     setStatus('idle')
     setSeatId(null)
     setPlayers([])
+  }
+
+  function submitGuess() {
+    const socket = socketRef.current
+    const value = Number(guessValue)
+    if (!socket || socket.readyState !== WebSocket.OPEN || !seatId) return
+    if (!Number.isInteger(value) || value < 1 || value > 100) return
+    if (guessedSeatIds.includes(seatId)) return
+    const message: ClientMessage = {
+      v: PROTOCOL_VERSION,
+      type: 'GUESS',
+      guess: { value },
+    }
+    socket.send(JSON.stringify(message))
+    setGuessValue('')
   }
 
   function changeName() {
@@ -299,6 +325,52 @@ export default function App() {
                 </li>
               ))}
             </ul>
+            <section className="game">
+              <h3>Secret Number</h3>
+              {roundState === 'LOBBY' ? (
+                <p className="small">Waiting for the host to start a round.</p>
+              ) : null}
+              {roundState === 'GUESSING' ? (
+                <div>
+                  <p className="small">
+                    Guess a number from 1 to 100. {guessedSeatIds.length} of {players.length} guessed.
+                  </p>
+                  {seatId && !guessedSeatIds.includes(seatId) ? (
+                    <div className="row">
+                      <input
+                        type="number"
+                        min={1}
+                        max={100}
+                        value={guessValue}
+                        onChange={(event) => setGuessValue(event.target.value)}
+                        placeholder="Your guess"
+                      />
+                      <button type="button" className="primary" onClick={submitGuess}>
+                        Guess
+                      </button>
+                    </div>
+                  ) : (
+                    <p className="ok">Your guess is in. Waiting for the reveal.</p>
+                  )}
+                </div>
+              ) : null}
+              {roundState === 'REVEALED' ? (
+                <div>
+                  <p className="ok">Target: {target}</p>
+                  <ul className="players">
+                    {guesses.map((guess) => (
+                      <li key={guess.seatId}>
+                        <span className="avatar">{guess.name.slice(0, 1).toUpperCase()}</span>
+                        <span>
+                          {guess.name}: {guess.value}
+                          {guess.seatId === winnerSeatId ? ' (closest)' : ''}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+            </section>
             <button type="button" className="primary" onClick={changeName}>
               Use a different name
             </button>

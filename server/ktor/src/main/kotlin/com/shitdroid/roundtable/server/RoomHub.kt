@@ -2,6 +2,8 @@ package com.shitdroid.roundtable.server
 
 import com.shitdroid.roundtable.protocol.ClientMessage
 import com.shitdroid.roundtable.protocol.ErrorPayload
+import com.shitdroid.roundtable.protocol.GuessPayload
+import com.shitdroid.roundtable.protocol.GuessView
 import com.shitdroid.roundtable.protocol.JoinedPayload
 import com.shitdroid.roundtable.protocol.MAX_NAME_LENGTH
 import com.shitdroid.roundtable.protocol.MAX_SEATS
@@ -17,6 +19,7 @@ import io.ktor.websocket.Frame
 import io.ktor.websocket.close
 import io.ktor.websocket.readText
 import java.net.URI
+import kotlin.random.Random
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,12 +27,14 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 
-/**
- * In-memory lobby for the network spike.
- *
- * One hub per room. A mutex guards the seat table and the revision counter.
- * There are no secrets in this phase: every guest gets the same public lobby view.
- */
+data class HostGameView(
+    val roundState: String,
+    val target: Int?,
+    val guessedSeatIds: List<String>,
+    val guesses: List<GuessView>,
+    val winnerSeatId: String?,
+)
+
 class RoomHub(
     val roomId: String,
     private val maxSeats: Int = MAX_SEATS,
@@ -43,8 +48,18 @@ class RoomHub(
     private var revision = 0L
     private var nextSeatNumber = 0
 
+    private var roundState = "LOBBY"
+    private var target: Int? = null
+    private val guesses = LinkedHashMap<String, Int>()
+    private var winnerSeatId: String? = null
+
     private val _players = MutableStateFlow<List<PlayerView>>(emptyList())
     val players: StateFlow<List<PlayerView>> = _players.asStateFlow()
+
+    private val _hostGame = MutableStateFlow(
+        HostGameView("LOBBY", null, emptyList(), emptyList(), null),
+    )
+    val hostGame: StateFlow<HostGameView> = _hostGame.asStateFlow()
 
     private class Seat(
         val id: String,
@@ -129,6 +144,23 @@ class RoomHub(
 
                     MessageType.HEARTBEAT -> sendView(session)
 
+                    MessageType.GUESS -> {
+                        val id = seatId ?: continue
+                        val value = message.guess?.value
+                        if (value == null || value < 1 || value > 100) {
+                            sendError(session, message.requestId, "BAD_GUESS", "Guess a number from 1 to 100.")
+                            continue
+                        }
+                        val accepted = mutex.withLock {
+                            if (roundState != "GUESSING") return@withLock false
+                            if (id in guesses) return@withLock false
+                            guesses[id] = value
+                            updateHostGameLocked()
+                            true
+                        }
+                        if (accepted) broadcastView()
+                    }
+
                     else -> sendError(session, message.requestId, "UNKNOWN_TYPE", "Unknown message type.")
                 }
             }
@@ -137,17 +169,81 @@ class RoomHub(
         }
     }
 
+    suspend fun startRound() {
+        mutex.withLock {
+            roundState = "GUESSING"
+            target = Random.nextInt(1, 101)
+            guesses.clear()
+            winnerSeatId = null
+            updateHostGameLocked()
+        }
+        broadcastView()
+    }
+
+    suspend fun revealRound() {
+        mutex.withLock {
+            if (roundState != "GUESSING") return
+            roundState = "REVEALED"
+            winnerSeatId = computeWinner()
+            updateHostGameLocked()
+        }
+        broadcastView()
+    }
+
+    suspend fun newRound() {
+        mutex.withLock {
+            roundState = "LOBBY"
+            target = null
+            guesses.clear()
+            winnerSeatId = null
+            updateHostGameLocked()
+        }
+        broadcastView()
+    }
+
+    private fun computeWinner(): String? {
+        val t = target ?: return null
+        if (guesses.isEmpty()) return null
+        return guesses.minByOrNull { (_, value) -> kotlin.math.abs(value - t) }?.key
+    }
+
+    private fun updateHostGameLocked() {
+        _hostGame.value = HostGameView(
+            roundState = roundState,
+            target = target,
+            guessedSeatIds = guesses.keys.toList(),
+            guesses = guesses.map { (seatId, value) ->
+                val name = seats[seatId]?.name ?: seatId
+                GuessView(seatId, name, value)
+            },
+            winnerSeatId = winnerSeatId,
+        )
+    }
+
     private suspend fun broadcastView() {
         val targets: List<DefaultWebSocketServerSession>
         val view: ViewPayload
         mutex.withLock {
             revision += 1
+            val publicTarget = if (roundState == "REVEALED") target else null
+            val publicGuesses = if (roundState == "REVEALED") {
+                guesses.map { (seatId, value) ->
+                    GuessView(seatId, seats[seatId]?.name ?: seatId, value)
+                }
+            } else {
+                emptyList()
+            }
             view = ViewPayload(
                 roomId = roomId,
                 revision = revision,
                 phase = "LOBBY",
                 maxSeats = maxSeats,
                 players = seats.values.map { PlayerView(it.id, it.name) },
+                roundState = roundState,
+                guessedSeatIds = guesses.keys.toList(),
+                target = publicTarget,
+                guesses = publicGuesses,
+                winnerSeatId = if (roundState == "REVEALED") winnerSeatId else null,
             )
             targets = seats.values.map { it.session }
         }
@@ -159,12 +255,25 @@ class RoomHub(
 
     private suspend fun sendView(session: DefaultWebSocketServerSession) {
         val view: ViewPayload = mutex.withLock {
+            val publicTarget = if (roundState == "REVEALED") target else null
+            val publicGuesses = if (roundState == "REVEALED") {
+                guesses.map { (seatId, value) ->
+                    GuessView(seatId, seats[seatId]?.name ?: seatId, value)
+                }
+            } else {
+                emptyList()
+            }
             ViewPayload(
                 roomId = roomId,
                 revision = revision,
                 phase = "LOBBY",
                 maxSeats = maxSeats,
                 players = seats.values.map { PlayerView(it.id, it.name) },
+                roundState = roundState,
+                guessedSeatIds = guesses.keys.toList(),
+                target = publicTarget,
+                guesses = publicGuesses,
+                winnerSeatId = if (roundState == "REVEALED") winnerSeatId else null,
             )
         }
         send(session, ServerMessage(type = MessageType.VIEW, view = view))
@@ -175,7 +284,9 @@ class RoomHub(
             val seat = seats[seatId]
             if (seat != null && seat.session === session) {
                 seats.remove(seatId)
+                guesses.remove(seatId)
                 _players.value = seats.values.map { PlayerView(it.id, it.name) }
+                updateHostGameLocked()
                 true
             } else {
                 false

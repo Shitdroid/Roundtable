@@ -4,17 +4,9 @@ import java.net.Inet4Address
 import java.net.NetworkInterface
 
 object NetworkUtils {
-    private val HOTSPOT_PREFIXES = listOf(
-        "192.168.43.",
-        "192.168.49.",
-        "192.168.137.",
-        "172.20.",
-    )
-
     /**
      * Returns private IPv4 addresses of active, non-loopback interfaces.
-     * Hotspot-style addresses are returned first, since they are the most
-     * reliable way for guests to reach this phone.
+     * Addresses are sorted for stable display; no interface type is preferred.
      */
     fun localIpv4Addresses(): List<String> {
         val result = mutableListOf<String>()
@@ -36,11 +28,6 @@ object NetworkUtils {
                 // Skip interfaces that disappear while we enumerate them.
             }
         }
-        val distinct = result.distinct()
-        return distinct.sortedWith(compareByDescending<String> { isHotspotAddress(it) }
-            .thenBy { it })
+        return result.distinct().sorted()
     }
-
-    fun isHotspotAddress(address: String): Boolean =
-        HOTSPOT_PREFIXES.any { address.startsWith(it) }
 }

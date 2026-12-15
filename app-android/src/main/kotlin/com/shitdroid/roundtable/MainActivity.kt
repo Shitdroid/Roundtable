@@ -69,8 +69,6 @@ private val RoundtableColors = lightColorScheme(
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // The host screen must stay awake while a room is open.
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContent {
             MaterialTheme(colorScheme = RoundtableColors) {
                 HostScreen()
@@ -158,7 +156,7 @@ private fun IdleContent(permissionDenied: Boolean, onHostClick: () -> Unit) {
         color = Ink,
     )
     Text(
-        text = "Host a room on this phone. Guests join with their own phone over this phone's hotspot (or same Wi-Fi). No internet and no account needed.",
+        text = "Host a room on this phone. Guests join with their own phone on the same Wi-Fi. No internet and no account needed.",
         fontSize = 15.sp,
         color = Muted,
     )
@@ -207,7 +205,7 @@ private fun HostingContent(
                 color = Color.White,
             )
             Text(
-                text = "Server running on port ${state.port}. Guests must connect to this phone's hotspot, or the same Wi-Fi if device-to-device works.",
+                                 text = "Server running on port ${state.port}. Guests connect to this phone on the same Wi-Fi.",
                 fontSize = 13.sp,
                 color = Color(0xFFE1F1E3),
             )
@@ -216,7 +214,7 @@ private fun HostingContent(
 
     Text("Guest links", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Ink)
             if (state.addresses.isEmpty()) {
-        NoticeCard("No address found. Turn on this phone's hotspot (or connect to Wi-Fi), then refresh.")
+        NoticeCard("No address found. Connect to Wi-Fi, then refresh.")
     } else {
         state.addresses.forEach { address ->
             SelectionContainer {
@@ -234,7 +232,7 @@ private fun HostingContent(
         }
     }
     Text(
-        text = "Guests: connect to this phone's hotspot first. Same-Wi-Fi may be blocked by the router. QR codes come next.",
+        text = "Guests: join this phone on the same Wi-Fi. Some routers block device-to-device traffic; a hotspot is a fallback.",
         fontSize = 13.sp,
         color = Muted,
     )
@@ -292,6 +290,50 @@ private fun HostingContent(
                     color = Ink,
                 )
             }
+        }
+    }
+
+    Spacer(Modifier.height(8.dp))
+    Text("Secret Number", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Ink)
+    Text(
+        text = "Round: ${state.roundState}. Target: ${state.target ?: "hidden"}. Guessed: ${state.guessedCount}.",
+        fontSize = 13.sp,
+        color = Muted,
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        OutlinedButton(
+            onClick = { HostSession.startRound() },
+            modifier = Modifier.weight(1f),
+            enabled = state.roundState == "LOBBY",
+        ) {
+            Text("Start round")
+        }
+        OutlinedButton(
+            onClick = { HostSession.revealRound() },
+            modifier = Modifier.weight(1f),
+            enabled = state.roundState == "GUESSING",
+        ) {
+            Text("Reveal")
+        }
+        OutlinedButton(
+            onClick = { HostSession.newRound() },
+            modifier = Modifier.weight(1f),
+            enabled = state.roundState == "REVEALED",
+        ) {
+            Text("New round")
+        }
+    }
+    if (state.roundState == "REVEALED") {
+        state.guesses.forEach { guess ->
+            Text(
+                text = "${guess.name}: ${guess.value}" +
+                    if (guess.seatId == state.winnerSeatId) " (closest)" else "",
+                fontSize = 14.sp,
+                color = Ink,
+            )
         }
     }
 }

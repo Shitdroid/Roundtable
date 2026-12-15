@@ -31,11 +31,13 @@ class HostService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var server: EmbeddedServer<*, *>? = null
     private var playersJob: Job? = null
+    private var gameJob: Job? = null
     private var hub: RoomHub? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         createNotificationChannel()
     }
 
@@ -45,12 +47,18 @@ class HostService : Service() {
             ACTION_STOP -> {
                 stopHosting()
                 stopSelf()
+                return START_NOT_STICKY
+            }
+            else -> {
+                // Restarted by the system after a crash: reopen the last room.
+                startHosting()
             }
         }
         return START_STICKY
     }
 
     override fun onDestroy() {
+        instance = null
         stopHosting()
         scope.cancel()
         super.onDestroy()
@@ -58,9 +66,26 @@ class HostService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    fun startRound() {
+        val currentHub = hub ?: return
+        scope.launch { currentHub.startRound() }
+    }
+
+    fun revealRound() {
+        val currentHub = hub ?: return
+        scope.launch { currentHub.revealRound() }
+    }
+
+    fun newRound() {
+        val currentHub = hub ?: return
+        scope.launch { currentHub.newRound() }
+    }
+
     private fun startHosting() {
         if (server != null || hub != null) return
-        val roomId = randomRoomId()
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val roomId = prefs.getString(KEY_LAST_ROOM, null) ?: randomRoomId()
+        prefs.edit().putString(KEY_LAST_ROOM, roomId).apply()
         val newHub = RoomHub(roomId)
         hub = newHub
         val addresses = NetworkUtils.localIpv4Addresses()
@@ -77,6 +102,22 @@ class HostService : Service() {
                 val current = HostSession.state.value
                 if (current is HostUiState.Hosting) {
                     HostSession.setState(current.copy(players = players))
+                }
+            }
+        }
+        gameJob = scope.launch {
+            newHub.hostGame.collect { game ->
+                val current = HostSession.state.value
+                if (current is HostUiState.Hosting) {
+                    HostSession.setState(
+                        current.copy(
+                            roundState = game.roundState,
+                            target = game.target,
+                            guessedCount = game.guessedSeatIds.size,
+                            guesses = game.guesses,
+                            winnerSeatId = game.winnerSeatId,
+                        ),
+                    )
                 }
             }
         }
@@ -104,6 +145,8 @@ class HostService : Service() {
     private fun stopHosting() {
         playersJob?.cancel()
         playersJob = null
+        gameJob?.cancel()
+        gameJob = null
         val current = server
         server = null
         if (current != null) {
@@ -156,7 +199,7 @@ class HostService : Service() {
         return builder
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle("Room $roomId")
-            .setContentText("Hosting on port $DEFAULT_PORT. Guests connect to this phone's hotspot.")
+            .setContentText("Hosting on port $DEFAULT_PORT. Guests join on the same Wi-Fi.")
             .setOngoing(true)
             .addAction(android.R.drawable.ic_delete, "Stop hosting", stopPending)
             .build()
@@ -169,9 +212,12 @@ class HostService : Service() {
     }
 
     companion object {
+        var instance: HostService? = null
         const val ACTION_START = "com.shitdroid.roundtable.action.START_HOSTING"
         const val ACTION_STOP = "com.shitdroid.roundtable.action.STOP_HOSTING"
         const val CHANNEL_ID = "roundtable_host"
         const val NOTIFICATION_ID = 1
+        const val PREFS_NAME = "roundtable_host"
+        const val KEY_LAST_ROOM = "last_room_id"
     }
 }

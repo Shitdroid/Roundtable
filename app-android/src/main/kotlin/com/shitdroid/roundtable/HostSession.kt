@@ -1,5 +1,6 @@
 package com.shitdroid.roundtable
 
+import com.shitdroid.roundtable.protocol.GuessView
 import com.shitdroid.roundtable.protocol.PlayerView
 
 import android.content.Context
@@ -17,6 +18,11 @@ sealed interface HostUiState {
         val port: Int,
         val addresses: List<String>,
         val players: List<PlayerView>,
+        val roundState: String = "LOBBY",
+        val target: Int? = null,
+        val guessedCount: Int = 0,
+        val guesses: List<GuessView> = emptyList(),
+        val winnerSeatId: String? = null,
     ) : HostUiState
 
     data class Failed(val message: String) : HostUiState
@@ -46,4 +52,8 @@ object HostSession {
             _state.value = current.copy(addresses = NetworkUtils.localIpv4Addresses())
         }
     }
+
+    fun startRound() { HostService.instance?.startRound() }
+    fun revealRound() { HostService.instance?.revealRound() }
+    fun newRound() { HostService.instance?.newRound() }
 }
