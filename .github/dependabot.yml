@@ -1,0 +1,47 @@
+version: 2
+
+# Each app keeps its own dependency set and lockfile:
+#   - Gradle modules share gradle/libs.versions.toml (Android host, server, protocol)
+#   - web-client keeps its own package.json + package-lock.json
+# Dependabot opens separate pull requests per ecosystem so one update cannot
+# break the other app. CI runs both workflows on every pull request.
+updates:
+  - package-ecosystem: gradle
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      android-and-compose:
+        patterns:
+          - "com.android.*"
+          - "androidx.*"
+      kotlin:
+        patterns:
+          - "org.jetbrains.kotlin*"
+      ktor:
+        patterns:
+          - "io.ktor*"
+      test-libraries:
+        patterns:
+          - "org.jetbrains.kotlinx:kotlinx-serialization*"
+          - "org.jetbrains.kotlinx:kotlinx-coroutines*"
+
+  - package-ecosystem: npm
+    directory: /web-client
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      web-client:
+        patterns:
+          - "*"
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns:
+          - "*"

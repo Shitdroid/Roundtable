@@ -1,0 +1,47 @@
+name: Web client
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "web-client/**"
+      - ".github/workflows/web-client.yml"
+  pull_request:
+    paths:
+      - "web-client/**"
+      - ".github/workflows/web-client.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-client-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web-client
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web-client/package-lock.json
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Type-check
+        run: npm run typecheck
+
+      - name: Build guest client
+        run: npm run build

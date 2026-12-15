@@ -1,0 +1,25 @@
+# Gradle / Android
+.gradle/
+**/build/
+local.properties
+captures/
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# Web client
+web-client/node_modules/
+web-client/dist/
+web-client/.vite/
+
+# Editors / OS
+.idea/
+*.iml
+.DS_Store
+.vscode/
+*.log
+
+# Environment
+.env
+.env.*
