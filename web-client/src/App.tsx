@@ -4,7 +4,18 @@ import { MAX_SEATS, PROTOCOL_VERSION, type ClientMessage, type PlayerView, type 
 type Status = 'idle' | 'connecting' | 'joined' | 'reconnecting'
 
 const NAME_KEY = 'roundtable.guestName'
-const TOKEN_KEY = 'roundtable.guestToken'
+const LEGACY_TOKEN_KEY = 'roundtable.guestToken'
+const STOP_RECONNECT_CODES = new Set([
+  'ROOM_NOT_FOUND',
+  'ROOM_FULL',
+  'BAD_NAME',
+  'UPDATE_REQUIRED',
+  'FORBIDDEN_ORIGIN',
+])
+
+function tokenKey(roomId: string): string {
+  return `roundtable.guestToken.${roomId}`
+}
 
 function roomIdFromPath(): string {
   const match = window.location.pathname.match(/^\/r\/([A-Za-z0-9]+)\/?$/)
@@ -20,25 +31,29 @@ function loadSavedName(): string {
   }
 }
 
-function loadSavedToken(): string {
+function loadSavedToken(roomId: string): string {
   try {
-    return window.localStorage.getItem(TOKEN_KEY) ?? ''
+    return window.localStorage.getItem(tokenKey(roomId)) ??
+      window.localStorage.getItem(LEGACY_TOKEN_KEY) ??
+      ''
   } catch {
     return ''
   }
 }
 
-function saveToken(token: string) {
+function saveToken(roomId: string, token: string) {
   try {
-    window.localStorage.setItem(TOKEN_KEY, token)
+    window.localStorage.setItem(tokenKey(roomId), token)
+    window.localStorage.removeItem(LEGACY_TOKEN_KEY)
   } catch {
     // Ignore storage errors.
   }
 }
 
-function clearToken() {
+function clearToken(roomId: string) {
   try {
-    window.localStorage.removeItem(TOKEN_KEY)
+    window.localStorage.removeItem(tokenKey(roomId))
+    window.localStorage.removeItem(LEGACY_TOKEN_KEY)
   } catch {
     // Ignore.
   }
@@ -55,7 +70,11 @@ function saveName(name: string) {
 export default function App() {
   const roomId = roomIdFromPath()
   const [name, setName] = useState(loadSavedName)
-  const [status, setStatus] = useState<Status>('idle')
+  const [status, setStatus] = useState<Status>(() => {
+    const savedName = loadSavedName()
+    const savedToken = loadSavedToken(roomId)
+    return savedName && savedToken ? 'connecting' : 'idle'
+  })
   const [seatId, setSeatId] = useState<string | null>(null)
   const [players, setPlayers] = useState<PlayerView[]>([])
   const [roundState, setRoundState] = useState<string>('LOBBY')
@@ -71,7 +90,7 @@ export default function App() {
   const heartbeatRef = useRef<number | null>(null)
   const reconnectTimerRef = useRef<number | null>(null)
   const nameRef = useRef<string>('')
-  const tokenRef = useRef<string>(loadSavedToken())
+  const tokenRef = useRef<string>(loadSavedToken(roomId))
   const shouldReconnectRef = useRef(false)
   const hasJoinedRef = useRef(false)
   const attemptRef = useRef(0)
@@ -121,6 +140,7 @@ export default function App() {
     hasJoinedRef.current = false
 
     socket.onopen = () => {
+      if (socketRef.current !== socket) return
       const message: ClientMessage = {
         v: PROTOCOL_VERSION,
         type: 'JOIN',
@@ -137,6 +157,7 @@ export default function App() {
     }
 
     socket.onmessage = (event) => {
+      if (socketRef.current !== socket) return
       let message: ServerMessage
       try {
         message = JSON.parse(String(event.data)) as ServerMessage
@@ -147,7 +168,7 @@ export default function App() {
         hasJoinedRef.current = true
         setSeatId(message.joined.seatId)
         tokenRef.current = message.joined.token
-        saveToken(message.joined.token)
+        saveToken(roomId, message.joined.token)
         setStatus('joined')
         attemptRef.current = 0
         setAttempt(0)
@@ -159,25 +180,44 @@ export default function App() {
         setGuesses(message.view.guesses ?? [])
         setWinnerSeatId(message.view.winnerSeatId ?? null)
       } else if (message.type === 'ERROR') {
-        setError(message.error?.message ?? 'Something went wrong.')
-        if (!hasJoinedRef.current) {
+        const code = message.error?.code ?? ''
+        const text = message.error?.message ?? 'Something went wrong.'
+        setError(text)
+        if (code === 'SEAT_REPLACED') {
+          shouldReconnectRef.current = false
+          clearReconnectTimer()
           closeSocket()
-          if (shouldReconnectRef.current) {
-            scheduleReconnect()
-          } else {
+          setSeatId(null)
+          setPlayers([])
+          setStatus('idle')
+        } else if (!hasJoinedRef.current) {
+          if (STOP_RECONNECT_CODES.has(code)) {
+            shouldReconnectRef.current = false
+            clearReconnectTimer()
+            closeSocket()
             setStatus('idle')
+          } else {
+            closeSocket()
+            if (shouldReconnectRef.current) {
+              scheduleReconnect()
+            } else {
+              setStatus('idle')
+            }
           }
         }
       }
     }
 
     socket.onerror = () => {
+      if (socketRef.current !== socket) return
       if (!hasJoinedRef.current) {
         setError('Could not reach the host. Check that you are on the same network as the host.')
       }
     }
 
     socket.onclose = () => {
+      if (socketRef.current !== socket) return
+      socketRef.current = null
       clearHeartbeat()
       if (hasJoinedRef.current) {
         hasJoinedRef.current = false
@@ -256,19 +296,25 @@ export default function App() {
     } catch {
       // Ignore.
     }
-    clearToken()
+    clearToken(roomId)
     tokenRef.current = ''
     setName('')
     nameRef.current = ''
   }
 
   useEffect(() => {
-    const saved = loadSavedName()
-    if (saved) {
-      setName(saved)
-      nameRef.current = saved
+    const savedName = loadSavedName()
+    const savedToken = loadSavedToken(roomId)
+    if (savedName) {
+      setName(savedName)
+      nameRef.current = savedName
     }
-    tokenRef.current = loadSavedToken()
+    tokenRef.current = savedToken
+    if (savedName && savedToken) {
+      shouldReconnectRef.current = true
+      setStatus('connecting')
+      openSocket(savedName)
+    }
     return () => {
       shouldReconnectRef.current = false
       clearReconnectTimer()
@@ -435,7 +481,7 @@ export default function App() {
       </section>
 
       <p className="hint">
-        Lobby test only. Games are not playable yet. Keep this page open while the host keeps the room open. Your name is saved on this phone, so a dropped connection rejoins on its own.
+        Keep this page open while the host keeps the room open. Your name and seat are saved on this phone, so a reload or dropped connection rejoins on its own. Opening this link in a newer tab moves the seat to that tab.
       </p>
     </main>
   )

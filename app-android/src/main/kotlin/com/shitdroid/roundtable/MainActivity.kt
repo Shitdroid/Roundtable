@@ -1,7 +1,11 @@
 package com.shitdroid.roundtable
 
 import android.Manifest
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -9,6 +13,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -19,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -34,17 +40,25 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
 import com.shitdroid.roundtable.protocol.MAX_SEATS
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private val Paper = Color(0xFFF9F8F2)
 private val Ink = Color(0xFF172823)
@@ -183,6 +197,9 @@ private fun HostingContent(
     onStop: () -> Unit,
     onRefresh: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val primaryLink = state.addresses.firstOrNull()?.let { guestLink(it, state.port) }
+
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = Green),
@@ -213,14 +230,31 @@ private fun HostingContent(
         }
     }
 
-    Text("Guest links", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Ink)
-            if (state.addresses.isEmpty()) {
+    if (primaryLink == null) {
         NoticeCard("No address found. Connect to Wi-Fi, then refresh.")
     } else {
-        state.addresses.forEach { address ->
-            SelectionContainer {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = Color.White),
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                QrCode(primaryLink)
+                Text("Scan to join", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Ink)
+            }
+        }
+        Text("Guest link", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Ink)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            SelectionContainer(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "http://$address:${state.port}/r/${state.roomId}",
+                    text = primaryLink,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = Green,
@@ -230,10 +264,54 @@ private fun HostingContent(
                         .padding(14.dp),
                 )
             }
+            OutlinedButton(
+                onClick = { shareGuestLink(context, primaryLink, state.roomId) },
+                modifier = Modifier.height(52.dp),
+            ) {
+                Text("Share")
+            }
+        }
+        Button(
+            onClick = { openGuestLink(context, primaryLink) },
+            modifier = Modifier.fillMaxWidth().height(52.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Green, contentColor = Color.White),
+        ) {
+            Text("Play on this phone", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        }
+        if (state.addresses.size > 1) {
+            Text(
+                text = "If the QR code does not open, try another address:",
+                fontSize = 13.sp,
+                color = Muted,
+            )
+            state.addresses.drop(1).forEach { address ->
+                val link = guestLink(address, state.port)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    SelectionContainer(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = link,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Green,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color.White)
+                                .padding(12.dp),
+                        )
+                    }
+                    OutlinedButton(onClick = { shareGuestLink(context, link, state.roomId) }) {
+                        Text("Share")
+                    }
+                }
+            }
         }
     }
     Text(
-        text = "Guests: join this phone on the same Wi-Fi. Some routers block device-to-device traffic; a hotspot is a fallback.",
+        text = "Guests: scan the QR code or open the link on the same Wi-Fi. Some routers block device-to-device traffic; a hotspot is a fallback.",
         fontSize = 13.sp,
         color = Muted,
     )
@@ -349,6 +427,58 @@ private fun FailedContent(message: String, onRetry: () -> Unit) {
         colors = ButtonDefaults.buttonColors(containerColor = Green, contentColor = Color.White),
     ) {
         Text("Try again", fontWeight = FontWeight.Bold)
+    }
+}
+
+private fun guestLink(address: String, port: Int): String = "http://$address:$port/"
+
+private fun shareGuestLink(context: Context, link: String, roomId: String) {
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_SUBJECT, "Join Roundtable room $roomId")
+        putExtra(Intent.EXTRA_TEXT, "Join Roundtable room $roomId: $link")
+    }
+    context.startActivity(Intent.createChooser(intent, "Share guest link"))
+}
+
+private fun openGuestLink(context: Context, link: String) {
+    runCatching {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
+    }
+}
+
+@Composable
+private fun QrCode(link: String) {
+    val image by produceState<ImageBitmap?>(initialValue = null, link) {
+        value = withContext(Dispatchers.Default) {
+            generateQrBitmap(link, 640).asImageBitmap()
+        }
+    }
+    image?.let { bitmap ->
+        Image(
+            bitmap = bitmap,
+            contentDescription = "QR code to join the room",
+            modifier = Modifier.size(220.dp),
+            contentScale = ContentScale.Fit,
+        )
+    }
+}
+
+private fun generateQrBitmap(text: String, size: Int): Bitmap {
+    val matrix = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, size, size)
+    val pixels = IntArray(size * size)
+    for (y in 0 until size) {
+        val row = y * size
+        for (x in 0 until size) {
+            pixels[row + x] = if (matrix[x, y]) {
+                android.graphics.Color.BLACK
+            } else {
+                android.graphics.Color.WHITE
+            }
+        }
+    }
+    return Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).apply {
+        setPixels(pixels, 0, size, 0, 0, size, size)
     }
 }
 

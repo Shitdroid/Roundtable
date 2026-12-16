@@ -67,6 +67,42 @@ class RoomServerTest {
 
         val wrongRoom = client.get("/r/ZZZZ")
         assertEquals(HttpStatusCode.NotFound, wrongRoom.status)
+
+        // One host has one room, so the bare host address opens that room.
+        val root = client.get("/")
+        assertEquals(HttpStatusCode.OK, root.status)
+        assertTrue(root.bodyAsText().contains("Roundtable guest"))
+    }
+
+    @Test
+    fun newestConnectionWithSameTokenTakesOverSeat() = testApplication {
+        application { roundtableModule(room, assets) }
+        val wsClient = createClient { install(WebSockets) }
+
+        wsClient.webSocket("/ws") {
+            val firstSession = this
+            send(joinMessage("Maya", requestId = "j1"))
+            val firstJoined = receiveServerMessage()
+            assertEquals(MessageType.JOINED, firstJoined.type)
+            val token = assertNotNull(firstJoined.joined?.token)
+            assertEquals(MessageType.VIEW, receiveServerMessage().type)
+
+            wsClient.webSocket("/ws") {
+                send(joinMessage("Maya", requestId = "j2", token = token))
+
+                val secondJoined = receiveServerMessage()
+                assertEquals(MessageType.JOINED, secondJoined.type)
+                assertEquals("s1", secondJoined.joined?.seatId)
+
+                val secondView = receiveServerMessage()
+                assertEquals(MessageType.VIEW, secondView.type)
+                assertEquals(listOf("Maya"), secondView.view?.players?.map { it.name })
+
+                val replaced = firstSession.receiveServerMessage()
+                assertEquals(MessageType.ERROR, replaced.type)
+                assertEquals("SEAT_REPLACED", replaced.error?.code)
+            }
+        }
     }
 
     @Test
@@ -161,13 +197,14 @@ class RoomServerTest {
         name: String,
         roomId: String = room.roomId,
         requestId: String = "j1",
+        token: String? = null,
     ): Frame.Text = Frame.Text(
         json.encodeToString(
             ClientMessage.serializer(),
             ClientMessage(
                 type = MessageType.JOIN,
                 requestId = requestId,
-                join = JoinPayload(name = name, roomId = roomId),
+                join = JoinPayload(name = name, roomId = roomId, token = token),
             ),
         ),
     )

@@ -187,7 +187,7 @@ class RoomHub(
                         var outcomeSeatId: String? = null
                         var outcomeToken: String? = null
                         var outcomeName: String? = null
-                        var duplicate = false
+                        var replacedSession: DefaultWebSocketServerSession? = null
                         var roomFull = false
 
                         mutex.withLock {
@@ -198,17 +198,16 @@ class RoomHub(
                                 null
                             }
                             if (existing != null) {
-                                if (existing.connected) {
-                                    duplicate = true
-                                } else {
-                                    existing.session = session
-                                    existing.connected = true
-                                    existing.name = name
-                                    outcomeSeatId = existing.id
-                                    outcomeToken = existing.token
-                                    outcomeName = existing.name
-                                    _players.value = connectedPlayersLocked()
+                                if (existing.connected && existing.session != null && existing.session !== session) {
+                                    replacedSession = existing.session
                                 }
+                                existing.session = session
+                                existing.connected = true
+                                existing.name = name
+                                outcomeSeatId = existing.id
+                                outcomeToken = existing.token
+                                outcomeName = existing.name
+                                _players.value = connectedPlayersLocked()
                             } else {
                                 if (connectedCountLocked() >= maxSeats) {
                                     roomFull = true
@@ -224,10 +223,6 @@ class RoomHub(
                             }
                         }
 
-                        if (duplicate) {
-                            sendError(session, message.requestId, "ALREADY_CONNECTED", "This seat is already connected.")
-                            continue
-                        }
                         if (roomFull) {
                             sendError(session, message.requestId, "ROOM_FULL", "This room is full.")
                             continue
@@ -242,6 +237,20 @@ class RoomHub(
                                 joined = JoinedPayload(joinedId, outcomeName ?: name, roomId, outcomeToken ?: ""),
                             ),
                         )
+                        val oldSession = replacedSession
+                        if (oldSession != null) {
+                            runCatching {
+                                sendError(
+                                    oldSession,
+                                    null,
+                                    "SEAT_REPLACED",
+                                    "This room was opened in another tab. The newest tab now uses this seat.",
+                                )
+                            }
+                            runCatching {
+                                oldSession.close(CloseReason(CloseReason.Codes.NORMAL, "replaced"))
+                            }
+                        }
                         broadcastView()
                     }
 

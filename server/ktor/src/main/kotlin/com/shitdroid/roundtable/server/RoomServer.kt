@@ -14,6 +14,7 @@ import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondBytes
+import io.ktor.server.response.respondRedirect
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.routing
@@ -62,7 +63,8 @@ fun Application.roundtableModule(
         }
 
         get("/") {
-            call.serveIndex(assets)
+            // One host has one room, so the bare host address joins that room.
+            call.respondRedirect("/r/${config.roomId}")
         }
 
         get("/r/{roomId}") {
