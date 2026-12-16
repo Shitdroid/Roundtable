@@ -1,0 +1,202 @@
+package com.shitdroid.roundtable.server
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class LoveLetterMatchTest {
+    private fun game(deck: List<Int>): LoveLetterMatch = LoveLetterMatch { deck }
+
+    @Test
+    fun guardHitEliminatesTargetAndAwardsToken() {
+        val match = game(LlCard.FULL_DECK)
+        assertTrue(match.startMatch(listOf("a", "b")))
+        assertEquals(listOf(1, 2), match.viewFor("a").hand)
+        assertEquals(listOf(2), match.viewFor("b").hand)
+        assertEquals(9, match.viewFor("a").deckCount)
+
+        assertNull(match.play("a", LlCard.GUARD, "b", 2))
+
+        val ended = match.viewFor("a")
+        assertEquals(LlPhase.ROUND_OVER, ended.phase)
+        assertEquals(listOf("a"), ended.roundWinnerSeatIds)
+        assertEquals(1, ended.tokens["a"])
+        assertEquals(0, ended.tokens["b"])
+        assertTrue("b" in ended.eliminatedSeatIds)
+        assertEquals(true, ended.lastPlay?.guardHit)
+        // b's hand is discarded face up when eliminated.
+        assertTrue(ended.discardPile.any { it.seatId == "b" && it.cardValue == 2 })
+
+        assertTrue(match.nextRound())
+        val next = match.viewFor("a")
+        assertEquals(LlPhase.PLAYING, next.phase)
+        assertEquals(2, next.roundNumber)
+        assertEquals("a", next.turnSeatId)
+        assertEquals(1, next.tokens["a"])
+    }
+
+    @Test
+    fun countessMustBePlayedWhileHoldingKingOrPrince() {
+        val deck = listOf(1, 1, 1, 1, 7, 2, 6, 1, 2, 3, 3, 4, 4, 5, 5, 8)
+        val match = game(deck)
+        assertTrue(match.startMatch(listOf("a", "b")))
+        assertEquals(listOf(7, 6), match.viewFor("a").hand)
+
+        val error = match.play("a", LlCard.KING, "b", null)
+        assertNotNull(error)
+        assertTrue(error.contains("Countess"))
+        assertEquals(LlPhase.PLAYING, match.viewFor("a").phase)
+
+        assertNull(match.play("a", LlCard.COUNTESS, null, null))
+        val after = match.viewFor("a")
+        assertEquals("b", after.turnSeatId)
+        assertEquals(LlPhase.PLAYING, after.phase)
+    }
+
+    @Test
+    fun princeDiscardsPrincessAndEliminatesTarget() {
+        val deck = listOf(1, 1, 1, 1, 5, 8, 1, 2, 2, 3, 3, 4, 4, 5, 6, 7)
+        val match = game(deck)
+        assertTrue(match.startMatch(listOf("a", "b")))
+
+        assertNull(match.play("a", LlCard.PRINCE, "b", null))
+        val ended = match.viewFor("a")
+        assertEquals(LlPhase.ROUND_OVER, ended.phase)
+        assertEquals(listOf("a"), ended.roundWinnerSeatIds)
+        assertEquals("b", ended.lastPlay?.eliminatedSeatId)
+        assertEquals(LlCard.PRINCESS, ended.lastPlay?.discardedCardValue)
+        assertEquals(false, ended.lastPlay?.drewReplacement)
+        assertTrue("b" in ended.eliminatedSeatIds)
+    }
+
+    @Test
+    fun baronComparesHandsAndEliminatesLowerCard() {
+        val deck = listOf(1, 1, 1, 1, 3, 7, 2, 1, 2, 3, 4, 4, 5, 5, 6, 8)
+        val match = game(deck)
+        assertTrue(match.startMatch(listOf("a", "b")))
+
+        assertNull(match.play("a", LlCard.BARON, "b", null))
+        val ended = match.viewFor("a")
+        assertEquals(LlPhase.ROUND_OVER, ended.phase)
+        assertEquals(listOf("b"), ended.roundWinnerSeatIds)
+        assertEquals(1, ended.tokens["b"])
+        assertTrue("a" in ended.eliminatedSeatIds)
+        val revealed = ended.lastPlay?.revealed.orEmpty().associate { it.seatId to it.cardValue }
+        assertEquals(LlCard.PRIEST, revealed["a"])
+        assertEquals(LlCard.COUNTESS, revealed["b"])
+        // The losing hand was discarded face up.
+        assertTrue(ended.discardPile.any { it.seatId == "a" && it.cardValue == LlCard.PRIEST })
+    }
+
+    @Test
+    fun handmaidProtectionBlocksTargetsAndEndsOnOwnTurn() {
+        val deck = listOf(1, 1, 1, 1, 4, 2, 1, 2, 3, 3, 4, 5, 5, 6, 7, 8)
+        val match = game(deck)
+        assertTrue(match.startMatch(listOf("a", "b")))
+        assertEquals(listOf(4, 1), match.viewFor("a").hand)
+
+        assertNull(match.play("a", LlCard.HANDMAID, null, null))
+        assertTrue("a" in match.viewFor("a").protectedSeatIds)
+        assertEquals("b", match.viewFor("a").turnSeatId)
+        assertEquals(listOf(2, 2), match.viewFor("b").hand)
+
+        val blocked = match.play("b", LlCard.PRIEST, "a", null)
+        assertNotNull(blocked)
+        assertTrue(blocked.contains("Handmaid"))
+
+        // No legal target: the card is discarded with no effect instead of locking the turn.
+        assertNull(match.play("b", LlCard.PRIEST, null, null))
+        val aTurn = match.viewFor("a")
+        assertEquals("a", aTurn.turnSeatId)
+        assertTrue(aTurn.protectedSeatIds.isEmpty())
+        assertEquals(2, aTurn.hand.size)
+        assertNull(aTurn.lastPlay?.targetSeatId)
+    }
+
+    @Test
+    fun priestPeekIsPrivateAndClearedWhenRoundEnds() {
+        val deck = listOf(1, 1, 1, 1, 2, 8, 1, 5, 2, 3, 3, 4, 4, 5, 6, 7)
+        val match = game(deck)
+        assertTrue(match.startMatch(listOf("a", "b")))
+        assertNull(match.play("a", LlCard.PRIEST, "b", null))
+
+        val peek = match.viewFor("a").peeks.single()
+        assertEquals("b", peek.targetSeatId)
+        assertEquals(LlCard.PRINCESS, peek.cardValue)
+        assertTrue(match.viewFor("b").peeks.isEmpty())
+        assertTrue(match.viewFor(null).peeks.isEmpty())
+        assertTrue(match.viewFor(null).hand.isEmpty())
+
+        // b draws the Prince and must play it on themself, discarding the Princess.
+        assertEquals("b", match.viewFor("b").turnSeatId)
+        assertNull(match.play("b", LlCard.PRINCE, "b", null))
+        val ended = match.viewFor("a")
+        assertEquals(LlPhase.ROUND_OVER, ended.phase)
+        assertEquals(listOf("a"), ended.roundWinnerSeatIds)
+        assertTrue(ended.peeks.isEmpty())
+    }
+
+    @Test
+    fun matchUsesOfficialTargetsAndLimitsPlayToFour() {
+        val match = game(LlCard.FULL_DECK)
+        assertTrue(match.startMatch(listOf("a", "b", "c")))
+        assertEquals(5, match.viewFor("a").tokenTarget)
+        assertEquals(listOf("a", "b", "c"), match.viewFor("a").activeSeatIds)
+
+        val four = game(LlCard.FULL_DECK)
+        assertTrue(four.startMatch(listOf("a", "b", "c", "d", "e")))
+        val view = four.viewFor("e")
+        assertEquals(listOf("a", "b", "c", "d"), view.activeSeatIds)
+        assertEquals(4, view.tokenTarget)
+        assertTrue(view.hand.isEmpty())
+        assertTrue(view.peeks.isEmpty())
+        assertTrue(four.viewFor("a").hand.isNotEmpty())
+    }
+
+    @Test
+    fun matchEndsWhenTokenTargetIsReached() {
+        val deck = listOf(1, 1, 1, 1, 5, 8, 1, 2, 2, 3, 3, 4, 4, 5, 6, 7)
+        var match = game(deck)
+        assertTrue(match.startMatch(listOf("a", "b")))
+        // Force the same winning setup until a reaches 7 tokens by restoring a snapshot with a fresh deck.
+        repeat(7) { round ->
+            if (round > 0) {
+                // Re-deal the same deck by restoring a snapshot after the previous round started.
+                val fresh = game(deck)
+                assertTrue(fresh.startMatch(listOf("a", "b")))
+                val snap = fresh.snapshot().copy(tokens = mapOf("a" to round, "b" to 0))
+                match = game(deck)
+                match.restore(snap)
+            }
+            assertEquals("a", match.viewFor("a").turnSeatId)
+            assertNull(match.play("a", LlCard.PRINCE, "b", null))
+        }
+        val ended = match.viewFor("a")
+        assertEquals(LlPhase.MATCH_OVER, ended.phase)
+        assertEquals("a", ended.matchWinnerSeatId)
+        assertEquals(7, ended.tokens["a"])
+        assertTrue(!match.nextRound())
+    }
+
+    @Test
+    fun snapshotRestoresHandsTurnAndPeekNotes() {
+        val deck = listOf(1, 1, 1, 1, 2, 8, 1, 5, 2, 3, 3, 4, 4, 5, 6, 7)
+        val match = game(deck)
+        assertTrue(match.startMatch(listOf("a", "b")))
+        assertNull(match.play("a", LlCard.PRIEST, "b", null))
+
+        val restored = LoveLetterMatch { error("shuffle must not run on restore") }
+        restored.restore(match.snapshot())
+
+        val aView = restored.viewFor("a")
+        assertEquals(LlPhase.PLAYING, aView.phase)
+        assertEquals("b", aView.turnSeatId)
+        assertEquals(LlCard.PRINCESS, aView.peeks.single().cardValue)
+        assertEquals(listOf(8, 5), restored.viewFor("b").hand)
+        assertNull(restored.play("b", LlCard.PRINCE, "b", null))
+        assertEquals(LlPhase.ROUND_OVER, restored.viewFor("a").phase)
+    }
+
+}

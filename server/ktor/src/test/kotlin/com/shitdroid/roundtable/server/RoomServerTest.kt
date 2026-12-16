@@ -1,6 +1,8 @@
 package com.shitdroid.roundtable.server
 
 import com.shitdroid.roundtable.protocol.ClientMessage
+import com.shitdroid.roundtable.protocol.GAME_LOVE_LETTER
+import com.shitdroid.roundtable.protocol.GAME_SECRET_NUMBER
 import com.shitdroid.roundtable.protocol.JoinPayload
 import com.shitdroid.roundtable.protocol.MessageType
 import com.shitdroid.roundtable.protocol.PROTOCOL_VERSION
@@ -22,6 +24,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 
 class RoomServerTest {
@@ -175,6 +178,75 @@ class RoomServerTest {
     }
 
     @Test
+    fun loveLetterHandsArePerSeatAndReconnectRestoresTheSameHand() = testApplication {
+        val hub = RoomHub(room.roomId)
+        application { roundtableModule(room, assets, hub = hub) }
+        val wsClient = createClient { install(WebSockets) }
+
+        wsClient.webSocket("/ws") {
+            val mayaSession = this
+            send(joinMessage("Maya", requestId = "m1"))
+            val mayaJoined = receiveServerMessage()
+            assertEquals(MessageType.JOINED, mayaJoined.type)
+            val mayaToken = assertNotNull(mayaJoined.joined?.token)
+            assertEquals(MessageType.VIEW, receiveServerMessage().type)
+
+            wsClient.webSocket("/ws") {
+                send(joinMessage("Ari", requestId = "a1"))
+                assertEquals(MessageType.JOINED, receiveServerMessage().type)
+                val ariLobby = receiveServerMessage()
+                assertEquals(MessageType.VIEW, ariLobby.type)
+                assertEquals(GAME_SECRET_NUMBER, ariLobby.view?.game)
+                // Maya also receives the roster update on her own socket.
+                assertEquals(MessageType.VIEW, mayaSession.receiveServerMessage().type)
+
+                hub.selectGame(GAME_LOVE_LETTER)
+                val mayaSwitched = mayaSession.receiveServerMessage()
+                val ariSwitched = receiveServerMessage()
+                assertEquals(GAME_LOVE_LETTER, mayaSwitched.view?.game)
+                assertEquals(GAME_LOVE_LETTER, ariSwitched.view?.game)
+                assertEquals("LOBBY", ariSwitched.view?.loveLetter?.phase)
+
+                hub.startLoveLetterMatch()
+                val mayaMatch = mayaSession.receiveServerMessage()
+                val ariMatch = receiveServerMessage()
+                val mayaLove = assertNotNull(mayaMatch.view?.loveLetter)
+                val ariLove = assertNotNull(ariMatch.view?.loveLetter)
+                assertEquals("PLAYING", mayaLove.phase)
+                assertEquals(listOf("s1", "s2"), mayaLove.activeSeatIds)
+                // Maya starts, so she has drawn her second card. Ari waits with one card.
+                assertEquals(2, mayaLove.hand.size)
+                assertEquals(1, ariLove.hand.size)
+                assertEquals(mapOf("s1" to "Maya", "s2" to "Ari"), mayaLove.seatNames)
+                // The host view has no secret card data.
+                val host = hub.hostGame.value
+                assertEquals(GAME_LOVE_LETTER, host.game)
+                assertEquals("PLAYING", host.llPhase)
+                assertEquals(listOf("s1", "s2"), host.llActivePlayers.map { it.seatId })
+
+                // Reconnect by token in a new tab: same seat and same private hand.
+                wsClient.webSocket("/ws") {
+                    send(joinMessage("Maya", requestId = "m2", token = mayaToken))
+                    val rejoined = receiveServerMessage()
+                    assertEquals(MessageType.JOINED, rejoined.type)
+                    assertEquals("s1", rejoined.joined?.seatId)
+                    val reView = receiveServerMessage()
+                    assertEquals(MessageType.VIEW, reView.type)
+                    assertEquals(mayaLove.hand, reView.view?.loveLetter?.hand)
+                }
+
+                val replaced = mayaSession.receiveServerMessage()
+                assertEquals(MessageType.ERROR, replaced.type)
+                assertEquals("SEAT_REPLACED", replaced.error?.code)
+                // Ari gets the roster update when the new tab takes over.
+                val ariAfterTakeover = receiveServerMessage()
+                assertEquals(MessageType.VIEW, ariAfterTakeover.type)
+                assertEquals(ariLove.hand, ariAfterTakeover.view?.loveLetter?.hand)
+            }
+        }
+    }
+
+    @Test
     fun foreignBrowserOriginIsRejected() = testApplication {
         application { roundtableModule(room, assets) }
         val wsClient = createClient { install(WebSockets) }
@@ -209,12 +281,15 @@ class RoomServerTest {
         ),
     )
 
-    private suspend fun io.ktor.client.plugins.websocket.DefaultClientWebSocketSession.receiveServerMessage(): ServerMessage {
-        while (true) {
-            val frame = incoming.receive()
-            if (frame is Frame.Text) {
-                return json.decodeFromString(ServerMessage.serializer(), frame.readText())
+    private suspend fun io.ktor.client.plugins.websocket.DefaultClientWebSocketSession.receiveServerMessage(): ServerMessage =
+        withTimeout(5_000) {
+            while (true) {
+                val frame = incoming.receive()
+                if (frame is Frame.Text) {
+                    return@withTimeout json.decodeFromString(ServerMessage.serializer(), frame.readText())
+                }
             }
+            @Suppress("UNREACHABLE_CODE")
+            error("unreachable")
         }
-    }
 }

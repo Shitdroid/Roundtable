@@ -56,6 +56,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
+import com.shitdroid.roundtable.protocol.GAME_LOVE_LETTER
+import com.shitdroid.roundtable.protocol.GAME_SECRET_NUMBER
+import com.shitdroid.roundtable.protocol.LL_MAX_PLAYERS
 import com.shitdroid.roundtable.protocol.MAX_SEATS
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -373,45 +376,150 @@ private fun HostingContent(
     }
 
     Spacer(Modifier.height(8.dp))
-    Text("Secret Number", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Ink)
-    Text(
-        text = "Round: ${state.roundState}. Target: ${state.target ?: "hidden"}. Guessed: ${state.guessedCount}.",
-        fontSize = 13.sp,
-        color = Muted,
-    )
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        OutlinedButton(
-            onClick = { HostSession.startRound() },
-            modifier = Modifier.weight(1f),
-            enabled = state.roundState == "LOBBY",
+    val canSwitchGame = state.roundState == "LOBBY" &&
+        (state.llPhase == "LOBBY" || state.llPhase == "MATCH_OVER")
+    if (canSwitchGame) {
+        Text("Game", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Ink)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("Start round")
-        }
-        OutlinedButton(
-            onClick = { HostSession.revealRound() },
-            modifier = Modifier.weight(1f),
-            enabled = state.roundState == "GUESSING",
-        ) {
-            Text("Reveal")
-        }
-        OutlinedButton(
-            onClick = { HostSession.newRound() },
-            modifier = Modifier.weight(1f),
-            enabled = state.roundState == "REVEALED",
-        ) {
-            Text("New round")
+            OutlinedButton(
+                onClick = { HostSession.selectGame(GAME_SECRET_NUMBER) },
+                modifier = Modifier.weight(1f),
+                enabled = state.game != GAME_SECRET_NUMBER,
+            ) {
+                Text("Secret Number")
+            }
+            OutlinedButton(
+                onClick = { HostSession.selectGame(GAME_LOVE_LETTER) },
+                modifier = Modifier.weight(1f),
+                enabled = state.game != GAME_LOVE_LETTER,
+            ) {
+                Text("Love Letter")
+            }
         }
     }
-    if (state.roundState == "REVEALED") {
-        state.guesses.forEach { guess ->
+
+    if (state.game == GAME_SECRET_NUMBER) {
+        Text("Secret Number", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Ink)
+        Text(
+            text = "Round: ${state.roundState}. Target: ${state.target ?: "hidden"}. Guessed: ${state.guessedCount}.",
+            fontSize = 13.sp,
+            color = Muted,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            OutlinedButton(
+                onClick = { HostSession.startRound() },
+                modifier = Modifier.weight(1f),
+                enabled = state.roundState == "LOBBY",
+            ) {
+                Text("Start round")
+            }
+            OutlinedButton(
+                onClick = { HostSession.revealRound() },
+                modifier = Modifier.weight(1f),
+                enabled = state.roundState == "GUESSING",
+            ) {
+                Text("Reveal")
+            }
+            OutlinedButton(
+                onClick = { HostSession.newRound() },
+                modifier = Modifier.weight(1f),
+                enabled = state.roundState == "REVEALED",
+            ) {
+                Text("New round")
+            }
+        }
+        if (state.roundState == "REVEALED") {
+            state.guesses.forEach { guess ->
+                Text(
+                    text = "${guess.name}: ${guess.value}" +
+                        if (guess.seatId == state.winnerSeatId) " (closest)" else "",
+                    fontSize = 14.sp,
+                    color = Ink,
+                )
+            }
+        }
+    } else {
+        Text("Love Letter", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Ink)
+        val phaseText = when (state.llPhase) {
+            "PLAYING" -> "Round ${state.llRoundNumber} in play"
+            "ROUND_OVER" -> "Round ${state.llRoundNumber} over"
+            "MATCH_OVER" -> "Match over"
+            else -> "Lobby"
+        }
+        Text(
+            text = "$phaseText. First to ${state.llTokenTarget} tokens wins. 2 to $LL_MAX_PLAYERS players take part; extra guests watch.",
+            fontSize = 13.sp,
+            color = Muted,
+        )
+        state.llActivePlayers.forEach { player ->
             Text(
-                text = "${guess.name}: ${guess.value}" +
-                    if (guess.seatId == state.winnerSeatId) " (closest)" else "",
+                text = "${player.name}: ${state.llTokens[player.seatId] ?: 0} / ${state.llTokenTarget} tokens",
                 fontSize = 14.sp,
                 color = Ink,
+            )
+        }
+        val roundWinnerNames = state.llActivePlayers
+            .filter { it.seatId in state.llRoundWinnerSeatIds }
+            .map { it.name }
+        if (state.llPhase == "ROUND_OVER" && roundWinnerNames.isNotEmpty()) {
+            Text(
+                text = "Round winner: ${roundWinnerNames.joinToString(", ")}",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = Green,
+            )
+        }
+        if (state.llPhase == "MATCH_OVER") {
+            val matchWinner = state.llActivePlayers
+                .firstOrNull { it.seatId == state.llMatchWinnerSeatId }?.name ?: "Winner"
+            Text(
+                text = "Match winner: $matchWinner",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                color = Green,
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            OutlinedButton(
+                onClick = { HostSession.startLoveLetterMatch() },
+                modifier = Modifier.weight(1f),
+                enabled = state.llPhase == "LOBBY" && state.players.size >= 2,
+            ) {
+                Text("Start match")
+            }
+            OutlinedButton(
+                onClick = { HostSession.nextLoveLetterRound() },
+                modifier = Modifier.weight(1f),
+                enabled = state.llPhase == "ROUND_OVER",
+            ) {
+                Text("Next round")
+            }
+            OutlinedButton(
+                onClick = { HostSession.newLoveLetterMatch() },
+                modifier = Modifier.weight(1f),
+                enabled = state.llPhase == "ROUND_OVER" || state.llPhase == "MATCH_OVER",
+            ) {
+                Text("New match")
+            }
+        }
+        if (state.llPhase == "LOBBY") {
+            Text(
+                text = if (state.players.size < 2) {
+                    "At least 2 players must be connected to start."
+                } else {
+                    "The first ${minOf(state.players.size, LL_MAX_PLAYERS)} connected players play. The rest watch."
+                },
+                fontSize = 13.sp,
+                color = Muted,
             )
         }
     }

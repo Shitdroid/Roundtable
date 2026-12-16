@@ -1,5 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
-import { MAX_SEATS, PROTOCOL_VERSION, type ClientMessage, type PlayerView, type ServerMessage } from './protocol'
+import LoveLetterGame from './LoveLetterGame'
+import {
+  MAX_SEATS,
+  PROTOCOL_VERSION,
+  type ClientMessage,
+  type GameId,
+  type LoveLetterView,
+  type PlayerView,
+  type ServerMessage,
+} from './protocol'
 
 type Status = 'idle' | 'connecting' | 'joined' | 'reconnecting'
 
@@ -82,6 +91,8 @@ export default function App() {
   const [target, setTarget] = useState<number | null>(null)
   const [guesses, setGuesses] = useState<{ seatId: string; name: string; value: number }[]>([])
   const [winnerSeatId, setWinnerSeatId] = useState<string | null>(null)
+  const [game, setGame] = useState<GameId>('SECRET_NUMBER')
+  const [loveLetter, setLoveLetter] = useState<LoveLetterView | null>(null)
   const [guessValue, setGuessValue] = useState<string>('')
   const [error, setError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
@@ -179,6 +190,8 @@ export default function App() {
         setTarget(message.view.target ?? null)
         setGuesses(message.view.guesses ?? [])
         setWinnerSeatId(message.view.winnerSeatId ?? null)
+        setGame(message.view.game ?? 'SECRET_NUMBER')
+        setLoveLetter(message.view.loveLetter ?? null)
       } else if (message.type === 'ERROR') {
         const code = message.error?.code ?? ''
         const text = message.error?.message ?? 'Something went wrong.'
@@ -189,6 +202,8 @@ export default function App() {
           closeSocket()
           setSeatId(null)
           setPlayers([])
+          setLoveLetter(null)
+          setGame('SECRET_NUMBER')
           setStatus('idle')
         } else if (!hasJoinedRef.current) {
           if (STOP_RECONNECT_CODES.has(code)) {
@@ -266,6 +281,8 @@ export default function App() {
     setStatus('idle')
     setSeatId(null)
     setPlayers([])
+    setLoveLetter(null)
+    setGame('SECRET_NUMBER')
   }
 
   function submitGuess() {
@@ -283,6 +300,18 @@ export default function App() {
     setGuessValue('')
   }
 
+  function playLoveLetter(cardValue: number, targetSeatId?: string, guess?: number) {
+    const socket = socketRef.current
+    if (!socket || socket.readyState !== WebSocket.OPEN || !seatId) return
+    setError(null)
+    const message: ClientMessage = {
+      v: PROTOCOL_VERSION,
+      type: 'LL_PLAY',
+      playCard: { cardValue, targetSeatId, guess },
+    }
+    socket.send(JSON.stringify(message))
+  }
+
   function changeName() {
     shouldReconnectRef.current = false
     clearReconnectTimer()
@@ -290,6 +319,8 @@ export default function App() {
     setStatus('idle')
     setSeatId(null)
     setPlayers([])
+    setLoveLetter(null)
+    setGame('SECRET_NUMBER')
     setError(null)
     try {
       window.localStorage.removeItem(NAME_KEY)
@@ -402,52 +433,56 @@ export default function App() {
                 </li>
               ))}
             </ul>
-            <section className="game">
-              <h3>Secret Number</h3>
-              {roundState === 'LOBBY' ? (
-                <p className="small">Waiting for the host to start a round.</p>
-              ) : null}
-              {roundState === 'GUESSING' ? (
-                <div>
-                  <p className="small">
-                    Guess a number from 1 to 100. {guessedSeatIds.length} of {players.length} guessed.
-                  </p>
-                  {seatId && !guessedSeatIds.includes(seatId) ? (
-                    <div className="row">
-                      <input
-                        type="number"
-                        min={1}
-                        max={100}
-                        value={guessValue}
-                        onChange={(event) => setGuessValue(event.target.value)}
-                        placeholder="Your guess"
-                      />
-                      <button type="button" className="primary" onClick={submitGuess}>
-                        Guess
-                      </button>
-                    </div>
-                  ) : (
-                    <p className="ok">Your guess is in. Waiting for the reveal.</p>
-                  )}
-                </div>
-              ) : null}
-              {roundState === 'REVEALED' ? (
-                <div>
-                  <p className="ok">Target: {target}</p>
-                  <ul className="players">
-                    {guesses.map((guess) => (
-                      <li key={guess.seatId}>
-                        <span className="avatar">{guess.name.slice(0, 1).toUpperCase()}</span>
-                        <span>
-                          {guess.name}: {guess.value}
-                          {guess.seatId === winnerSeatId ? ' (closest)' : ''}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ) : null}
-            </section>
+            {game === 'LOVE_LETTER' && loveLetter ? (
+              <LoveLetterGame view={loveLetter} seatId={seatId} players={players} onPlay={playLoveLetter} />
+            ) : (
+              <section className="game">
+                <h3>Secret Number</h3>
+                {roundState === 'LOBBY' ? (
+                  <p className="small">Waiting for the host to start a round.</p>
+                ) : null}
+                {roundState === 'GUESSING' ? (
+                  <div>
+                    <p className="small">
+                      Guess a number from 1 to 100. {guessedSeatIds.length} of {players.length} guessed.
+                    </p>
+                    {seatId && !guessedSeatIds.includes(seatId) ? (
+                      <div className="row">
+                        <input
+                          type="number"
+                          min={1}
+                          max={100}
+                          value={guessValue}
+                          onChange={(event) => setGuessValue(event.target.value)}
+                          placeholder="Your guess"
+                        />
+                        <button type="button" className="primary" onClick={submitGuess}>
+                          Guess
+                        </button>
+                      </div>
+                    ) : (
+                      <p className="ok">Your guess is in. Waiting for the reveal.</p>
+                    )}
+                  </div>
+                ) : null}
+                {roundState === 'REVEALED' ? (
+                  <div>
+                    <p className="ok">Target: {target}</p>
+                    <ul className="players">
+                      {guesses.map((guess) => (
+                        <li key={guess.seatId}>
+                          <span className="avatar">{guess.name.slice(0, 1).toUpperCase()}</span>
+                          <span>
+                            {guess.name}: {guess.value}
+                            {guess.seatId === winnerSeatId ? ' (closest)' : ''}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+              </section>
+            )}
             <button type="button" className="primary" onClick={changeName}>
               Use a different name
             </button>

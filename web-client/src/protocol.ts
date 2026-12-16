@@ -1,9 +1,11 @@
 export const PROTOCOL_VERSION = 1
 export const MAX_SEATS = 20
 
+export type GameId = 'SECRET_NUMBER' | 'LOVE_LETTER'
+
 export interface ClientMessage {
   v: number
-  type: 'JOIN' | 'LEAVE' | 'HEARTBEAT' | 'GUESS'
+  type: 'JOIN' | 'LEAVE' | 'HEARTBEAT' | 'GUESS' | 'LL_PLAY'
   requestId?: string
   join?: {
     name: string
@@ -12,6 +14,11 @@ export interface ClientMessage {
   }
   guess?: {
     value: number
+  }
+  playCard?: {
+    cardValue: number
+    targetSeatId?: string
+    guess?: number
   }
 }
 
@@ -24,6 +31,55 @@ export interface GuessView {
   seatId: string
   name: string
   value: number
+}
+
+export interface LlDiscardView {
+  seatId: string
+  cardValue: number
+}
+
+export interface LlRevealedCard {
+  seatId: string
+  cardValue: number
+}
+
+export interface LlPeekView {
+  targetSeatId: string
+  cardValue: number
+}
+
+export interface LlLastPlayView {
+  actorSeatId: string
+  cardValue: number
+  targetSeatId?: string | null
+  guessedValue?: number | null
+  guardHit?: boolean | null
+  revealed?: LlRevealedCard[]
+  eliminatedSeatId?: string | null
+  discardedCardValue?: number | null
+  drewReplacement?: boolean | null
+}
+
+export interface LoveLetterView {
+  phase: string
+  roundNumber: number
+  activeSeatIds: string[]
+  seatNames?: Record<string, string>
+  tokens: Record<string, number>
+  tokenTarget: number
+  turnSeatId?: string | null
+  protectedSeatIds: string[]
+  eliminatedSeatIds: string[]
+  deckCount: number
+  setAsideCards: number[]
+  discardPile: LlDiscardView[]
+  lastPlay?: LlLastPlayView | null
+  hand: number[]
+  peeks: LlPeekView[]
+  roundWinnerSeatIds: string[]
+  roundEndReason?: string | null
+  revealedHands: LlRevealedCard[]
+  matchWinnerSeatId?: string | null
 }
 
 export interface ServerMessage {
@@ -47,6 +103,8 @@ export interface ServerMessage {
     target?: number | null
     guesses?: GuessView[]
     winnerSeatId?: string | null
+    game?: GameId
+    loveLetter?: LoveLetterView | null
   }
   error?: {
     code: string

@@ -9,6 +9,10 @@ const val MAX_SEATS = 20
 const val DEFAULT_PORT = 8080
 const val MAX_NAME_LENGTH = 24
 
+const val GAME_SECRET_NUMBER = "SECRET_NUMBER"
+const val GAME_LOVE_LETTER = "LOVE_LETTER"
+const val LL_MAX_PLAYERS = 4
+
 /** Message type strings shared by the host and the guest web client. */
 object MessageType {
     // Client -> server
@@ -16,6 +20,7 @@ object MessageType {
     const val LEAVE = "LEAVE"
     const val HEARTBEAT = "HEARTBEAT"
     const val GUESS = "GUESS"
+    const val LL_PLAY = "LL_PLAY"
 
     // Server -> client
     const val JOINED = "JOINED"
@@ -30,6 +35,7 @@ data class ClientMessage(
     val requestId: String? = null,
     val join: JoinPayload? = null,
     val guess: GuessPayload? = null,
+    val playCard: LlPlayPayload? = null,
 )
 
 @Serializable
@@ -42,6 +48,13 @@ data class JoinPayload(
 @Serializable
 data class GuessPayload(
     val value: Int,
+)
+
+@Serializable
+data class LlPlayPayload(
+    val cardValue: Int,
+    val targetSeatId: String? = null,
+    val guess: Int? = null,
 )
 
 @Serializable
@@ -77,6 +90,62 @@ data class ViewPayload(
     val target: Int? = null,
     val guesses: List<GuessView> = emptyList(),
     val winnerSeatId: String? = null,
+    val game: String = GAME_SECRET_NUMBER,
+    val loveLetter: LoveLetterView? = null,
+)
+
+@Serializable
+data class LlDiscardView(
+    val seatId: String,
+    val cardValue: Int,
+)
+
+@Serializable
+data class LlRevealedCard(
+    val seatId: String,
+    val cardValue: Int,
+)
+
+@Serializable
+data class LlPeekView(
+    val targetSeatId: String,
+    val cardValue: Int,
+)
+
+@Serializable
+data class LlLastPlayView(
+    val actorSeatId: String,
+    val cardValue: Int,
+    val targetSeatId: String? = null,
+    val guessedValue: Int? = null,
+    val guardHit: Boolean? = null,
+    val revealed: List<LlRevealedCard> = emptyList(),
+    val eliminatedSeatId: String? = null,
+    val discardedCardValue: Int? = null,
+    val drewReplacement: Boolean? = null,
+)
+
+@Serializable
+data class LoveLetterView(
+    val phase: String = "LOBBY",
+    val roundNumber: Int = 0,
+    val activeSeatIds: List<String> = emptyList(),
+    val seatNames: Map<String, String> = emptyMap(),
+    val tokens: Map<String, Int> = emptyMap(),
+    val tokenTarget: Int = 7,
+    val turnSeatId: String? = null,
+    val protectedSeatIds: List<String> = emptyList(),
+    val eliminatedSeatIds: List<String> = emptyList(),
+    val deckCount: Int = 0,
+    val setAsideCards: List<Int> = emptyList(),
+    val discardPile: List<LlDiscardView> = emptyList(),
+    val lastPlay: LlLastPlayView? = null,
+    val hand: List<Int> = emptyList(),
+    val peeks: List<LlPeekView> = emptyList(),
+    val roundWinnerSeatIds: List<String> = emptyList(),
+    val roundEndReason: String? = null,
+    val revealedHands: List<LlRevealedCard> = emptyList(),
+    val matchWinnerSeatId: String? = null,
 )
 
 @Serializable

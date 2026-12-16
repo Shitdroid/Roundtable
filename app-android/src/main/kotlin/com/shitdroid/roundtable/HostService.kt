@@ -68,6 +68,11 @@ class HostService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    fun selectGame(game: String) {
+        val currentHub = hub ?: return
+        scope.launch { currentHub.selectGame(game) }
+    }
+
     fun startRound() {
         val currentHub = hub ?: return
         scope.launch { currentHub.startRound() }
@@ -81,6 +86,21 @@ class HostService : Service() {
     fun newRound() {
         val currentHub = hub ?: return
         scope.launch { currentHub.newRound() }
+    }
+
+    fun startLoveLetterMatch() {
+        val currentHub = hub ?: return
+        scope.launch { currentHub.startLoveLetterMatch() }
+    }
+
+    fun nextLoveLetterRound() {
+        val currentHub = hub ?: return
+        scope.launch { currentHub.nextLoveLetterRound() }
+    }
+
+    fun newLoveLetterMatch() {
+        val currentHub = hub ?: return
+        scope.launch { currentHub.newLoveLetterMatch() }
     }
 
     private fun startHosting() {
@@ -123,6 +143,14 @@ class HostService : Service() {
                             guessedCount = game.guessedSeatIds.size,
                             guesses = game.guesses,
                             winnerSeatId = game.winnerSeatId,
+                            game = game.game,
+                            llPhase = game.llPhase,
+                            llRoundNumber = game.llRoundNumber,
+                            llTokenTarget = game.llTokenTarget,
+                            llTokens = game.llTokens,
+                            llRoundWinnerSeatIds = game.llRoundWinnerSeatIds,
+                            llMatchWinnerSeatId = game.llMatchWinnerSeatId,
+                            llActivePlayers = game.llActivePlayers,
                         ),
                     )
                 }
