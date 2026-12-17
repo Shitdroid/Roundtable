@@ -6,6 +6,7 @@ import com.shitdroid.roundtable.protocol.LlLastPlayView
 import com.shitdroid.roundtable.protocol.LlPeekView
 import com.shitdroid.roundtable.protocol.LlRevealedCard
 import com.shitdroid.roundtable.protocol.LoveLetterView
+import kotlin.random.Random
 import kotlinx.serialization.Serializable
 
 object LlPhase {
@@ -415,6 +416,76 @@ class LoveLetterMatch(
             phase = LlPhase.ROUND_OVER
         }
         starterSeatId = roundWinnerSeatIds.firstOrNull() ?: activeOrder.first()
+    }
+
+    /**
+     * Plays one random legal move for [seatId]. Used by the turn timer. Returns
+     * null on success, or an error message if no move could be played.
+     */
+    fun autoPlay(seatId: String, random: Random = Random.Default): String? {
+        if (phase != LlPhase.PLAYING) return "A round is not in play."
+        if (turnSeatId != seatId) return "It is not your turn."
+        val hand = hands[seatId] ?: return "You are not in this round."
+        val forcedCountess = LlCard.COUNTESS in hand &&
+            (LlCard.KING in hand || LlCard.PRINCE in hand)
+        val cards = if (forcedCountess) listOf(LlCard.COUNTESS) else hand.distinct().shuffled(random)
+        var lastError = "You cannot play that card now."
+        for (card in cards) {
+            val needsOpponent = card == LlCard.GUARD || card == LlCard.PRIEST ||
+                card == LlCard.BARON || card == LlCard.KING
+            val needsTarget = needsOpponent || card == LlCard.PRINCE
+            val legal = if (needsTarget) legalTargets(seatId, opponentsOnly = needsOpponent) else emptyList()
+            val target = if (needsTarget) legal.randomOrNull(random) else null
+            if (needsTarget && target == null && legal.isNotEmpty()) continue
+            val guess = if (card == LlCard.GUARD && target != null) (2..8).random(random) else null
+            val error = play(seatId, card, target, guess)
+            if (error == null) return null
+            lastError = error
+        }
+        return lastError
+    }
+
+    /**
+     * Removes a seat that left or was kicked. During a round the seat is out of
+     * the round and the turn passes on. Between rounds the seat leaves the match;
+     * with fewer than 2 players left the match resets to the lobby.
+     */
+    fun removeSeat(seatId: String): Boolean {
+        if (seatId !in activeOrder) return false
+        when (phase) {
+            LlPhase.PLAYING -> {
+                val wasTurn = turnSeatId == seatId
+                if (seatId !in eliminatedSeats) eliminate(seatId, discardHand = true)
+                peekNotes.remove(seatId)
+                peekNotes.values.forEach { it.remove(seatId) }
+                when {
+                    activeCount() == 1 -> endByLastPlayer()
+                    activeCount() <= 0 -> resetToLobby()
+                    wasTurn -> startTurn(nextActiveAfter(seatId))
+                }
+            }
+            LlPhase.ROUND_OVER, LlPhase.MATCH_OVER -> {
+                activeOrder = activeOrder.filter { it != seatId }
+                tokens.remove(seatId)
+                peekNotes.remove(seatId)
+                protectedSeats.remove(seatId)
+                eliminatedSeats.remove(seatId)
+                discardPile.removeAll { it.seatId == seatId }
+                discardTotals.remove(seatId)
+                discardPile.removeAll { it.seatId !in activeOrder }
+                roundWinnerSeatIds = roundWinnerSeatIds.filter { it != seatId }
+                revealedHands = revealedHands.filter { it.seatId != seatId }
+                if (matchWinnerSeatId == seatId) matchWinnerSeatId = null
+                val noWinner = phase == LlPhase.MATCH_OVER && matchWinnerSeatId == null
+                if (activeOrder.size < 2 || noWinner) {
+                    resetToLobby()
+                } else if (starterSeatId == seatId) {
+                    starterSeatId = roundWinnerSeatIds.firstOrNull() ?: activeOrder.first()
+                }
+            }
+            else -> return false
+        }
+        return true
     }
 
     fun viewFor(viewerSeatId: String?): LoveLetterView {

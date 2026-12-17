@@ -7,6 +7,7 @@ import com.shitdroid.roundtable.protocol.JoinPayload
 import com.shitdroid.roundtable.protocol.MessageType
 import com.shitdroid.roundtable.protocol.PROTOCOL_VERSION
 import com.shitdroid.roundtable.protocol.ServerMessage
+import com.shitdroid.roundtable.protocol.ViewPayload
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.client.plugins.websocket.webSocket
@@ -24,6 +25,10 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 
@@ -247,6 +252,105 @@ class RoomServerTest {
     }
 
     @Test
+    fun turnTimerAutoPlaysARandomMoveAfterTheDeadline() = testApplication {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val hub = RoomHub(room.roomId, turnMillis = 250, timerScope = scope)
+            application { roundtableModule(room, assets, hub = hub) }
+            val wsClient = createClient { install(WebSockets) }
+
+            wsClient.webSocket("/ws") {
+                val maya = this
+                send(joinMessage("Maya", requestId = "m1"))
+                maya.awaitView { it.players.size == 1 }
+
+                wsClient.webSocket("/ws") {
+                    send(joinMessage("Ari", requestId = "a1"))
+                    awaitView { it.players.size == 2 }
+                    maya.awaitView { it.players.size == 2 }
+
+                    hub.selectGame(GAME_LOVE_LETTER)
+                    awaitView { it.game == GAME_LOVE_LETTER }
+                    maya.awaitView { it.game == GAME_LOVE_LETTER }
+
+                    hub.startLoveLetterMatch()
+                    val started = awaitView { it.loveLetter?.phase == "PLAYING" }
+                    val firstTurn = assertNotNull(started.loveLetter?.turnSeatId)
+                    val seconds = started.loveLetter?.turnSecondsLeft
+                    assertNotNull(seconds)
+                    assertTrue(seconds in 0..1, "seconds=$seconds")
+
+                    val moved = awaitView { view ->
+                        val ll = view.loveLetter ?: return@awaitView false
+                        ll.lastPlay != null && (ll.phase != "PLAYING" || ll.turnSeatId != firstTurn)
+                    }
+                    assertNotNull(moved.loveLetter?.lastPlay)
+                }
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun hostBrowserCanKickAndKickIsBlockedDuringARound() = testApplication {
+        val hub = RoomHub(room.roomId)
+        application { roundtableModule(room, assets, hub = hub) }
+        val wsClient = createClient { install(WebSockets) }
+
+        wsClient.webSocket("/ws") {
+            val host = this
+            send(joinMessage("Host", requestId = "h1", hostKey = hub.hostKey))
+            val hostJoined = receiveServerMessage()
+            assertEquals(MessageType.JOINED, hostJoined.type)
+            val hostSeat = assertNotNull(hostJoined.joined?.seatId)
+            assertTrue(host.awaitView { it.players.size == 1 }.youAreHost)
+
+            wsClient.webSocket("/ws") {
+                val guest = this
+                send(joinMessage("Ari", requestId = "a1"))
+                val guestJoined = receiveServerMessage()
+                assertEquals(MessageType.JOINED, guestJoined.type)
+                val guestSeat = assertNotNull(guestJoined.joined?.seatId)
+                val guestView = guest.awaitView { it.players.size == 2 }
+                assertTrue(!guestView.youAreHost)
+                host.awaitView { it.players.size == 2 }
+
+                // A guest cannot kick.
+                guest.send(kickMessage(hostSeat))
+                val notHost = guest.awaitError("CANNOT_KICK")
+                assertTrue(notHost.error?.message?.contains("Only the host") == true)
+
+                // The host browser can kick in the lobby.
+                guest.send(kickMessage(guestSeat))
+                val selfKick = guest.awaitError("BAD_KICK")
+                assertTrue(selfKick.error?.message?.contains("yourself") == true)
+
+                // Start a Love Letter round: kick is blocked while a round is in play.
+                hub.selectGame(GAME_LOVE_LETTER)
+                guest.awaitView { it.game == GAME_LOVE_LETTER }
+                host.awaitView { it.game == GAME_LOVE_LETTER }
+                hub.startLoveLetterMatch()
+                guest.awaitView { it.loveLetter?.phase == "PLAYING" }
+                host.awaitView { it.loveLetter?.phase == "PLAYING" }
+
+                host.send(kickMessage(guestSeat))
+                val blocked = host.awaitError("CANNOT_KICK")
+                assertTrue(blocked.error?.message?.contains("during a round") == true)
+
+                // Back to the lobby, then the host can kick the guest.
+                hub.newLoveLetterMatch()
+                host.awaitView { it.loveLetter?.phase == "LOBBY" }
+                host.send(kickMessage(guestSeat))
+                val kicked = guest.awaitError("KICKED")
+                assertEquals("KICKED", kicked.error?.code)
+                val after = host.awaitView { it.players.size == 1 }
+                assertEquals(listOf("Host"), after.players.map { it.name })
+            }
+        }
+    }
+
+    @Test
     fun foreignBrowserOriginIsRejected() = testApplication {
         application { roundtableModule(room, assets) }
         val wsClient = createClient { install(WebSockets) }
@@ -270,16 +374,57 @@ class RoomServerTest {
         roomId: String = room.roomId,
         requestId: String = "j1",
         token: String? = null,
+        hostKey: String? = null,
     ): Frame.Text = Frame.Text(
         json.encodeToString(
             ClientMessage.serializer(),
             ClientMessage(
                 type = MessageType.JOIN,
                 requestId = requestId,
-                join = JoinPayload(name = name, roomId = roomId, token = token),
+                join = JoinPayload(name = name, roomId = roomId, token = token, hostKey = hostKey),
             ),
         ),
     )
+
+    private fun kickMessage(seatId: String): Frame.Text = Frame.Text(
+        json.encodeToString(
+            ClientMessage.serializer(),
+            ClientMessage(type = MessageType.KICK, kick = com.shitdroid.roundtable.protocol.KickPayload(seatId)),
+        ),
+    )
+
+    private suspend fun io.ktor.client.plugins.websocket.DefaultClientWebSocketSession.awaitView(
+        predicate: (ViewPayload) -> Boolean,
+    ): ViewPayload = withTimeout(5_000) {
+        while (true) {
+            val frame = incoming.receive()
+            if (frame is Frame.Text) {
+                val message = json.decodeFromString(ServerMessage.serializer(), frame.readText())
+                val view = message.view
+                if (message.type == MessageType.VIEW && view != null && predicate(view)) {
+                    return@withTimeout view
+                }
+            }
+        }
+        @Suppress("UNREACHABLE_CODE")
+        error("unreachable")
+    }
+
+    private suspend fun io.ktor.client.plugins.websocket.DefaultClientWebSocketSession.awaitError(
+        code: String,
+    ): ServerMessage = withTimeout(5_000) {
+        while (true) {
+            val frame = incoming.receive()
+            if (frame is Frame.Text) {
+                val message = json.decodeFromString(ServerMessage.serializer(), frame.readText())
+                if (message.type == MessageType.ERROR && message.error?.code == code) {
+                    return@withTimeout message
+                }
+            }
+        }
+        @Suppress("UNREACHABLE_CODE")
+        error("unreachable")
+    }
 
     private suspend fun io.ktor.client.plugins.websocket.DefaultClientWebSocketSession.receiveServerMessage(): ServerMessage =
         withTimeout(5_000) {

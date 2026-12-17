@@ -103,6 +103,11 @@ class HostService : Service() {
         scope.launch { currentHub.newLoveLetterMatch() }
     }
 
+    fun kickPlayer(seatId: String) {
+        val currentHub = hub ?: return
+        scope.launch { currentHub.kickSeat(seatId) }
+    }
+
     private fun startHosting() {
         if (server != null || hub != null) return
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -112,7 +117,7 @@ class HostService : Service() {
         val snapshot = snapshotJson?.let { raw ->
             runCatching { Json.decodeFromString(RoomSnapshot.serializer(), raw) }.getOrNull()
         }?.takeIf { it.roomId == roomId }
-        val newHub = RoomHub(roomId, snapshot = snapshot)
+        val newHub = RoomHub(roomId, snapshot = snapshot, timerScope = scope)
         hub = newHub
         val addresses = NetworkUtils.localIpv4Addresses()
         HostSession.setState(
@@ -121,6 +126,7 @@ class HostService : Service() {
                 port = DEFAULT_PORT,
                 addresses = addresses,
                 players = emptyList(),
+                hostKey = newHub.hostKey,
             ),
         )
         playersJob = scope.launch {
@@ -220,8 +226,13 @@ class HostService : Service() {
     }
 
     private fun buildNotification(roomId: String): Notification {
-        val stopIntent = Intent(this, HostService::class.java).setAction(ACTION_STOP)
-        val stopPending = PendingIntent.getService(
+        // Stopping hosting asks for confirmation in the app, so the notification
+        // action opens that dialog instead of stopping the room straight away.
+        val stopIntent = Intent(this, MainActivity::class.java).apply {
+            action = MainActivity.ACTION_CONFIRM_STOP
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val stopPending = PendingIntent.getActivity(
             this,
             0,
             stopIntent,

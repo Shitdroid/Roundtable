@@ -8,7 +8,7 @@ interface Props {
   onPlay: (cardValue: number, targetSeatId?: string, guess?: number) => void
 }
 
-const CARD_NAMES: Record<number, string> = {
+export const CARD_NAMES: Record<number, string> = {
   1: 'Guard',
   2: 'Priest',
   3: 'Baron',
@@ -19,7 +19,7 @@ const CARD_NAMES: Record<number, string> = {
   8: 'Princess',
 }
 
-const CARD_TEXT: Record<number, string> = {
+export const CARD_TEXT: Record<number, string> = {
   1: 'Guess another player’s card, from 2 to 8. If you are right, they are out.',
   2: 'Privately look at another player’s hand. Your note stays until the round ends.',
   3: 'Compare hands with another player. The lower card is out.',
@@ -39,6 +39,7 @@ export default function LoveLetterGame({ view, seatId, players, onPlay }: Props)
   const [selectedCard, setSelectedCard] = useState<number | null>(null)
   const [target, setTarget] = useState<string | null>(null)
   const [guess, setGuess] = useState<number | null>(null)
+  const [secondsLeft, setSecondsLeft] = useState<number | null>(view.turnSecondsLeft ?? null)
 
   const handKey = view.hand.join(',')
   useEffect(() => {
@@ -46,6 +47,16 @@ export default function LoveLetterGame({ view, seatId, players, onPlay }: Props)
     setTarget(null)
     setGuess(null)
   }, [view.roundNumber, view.phase, view.turnSeatId, handKey])
+
+  // The server sends the seconds left with every view; tick down locally between views.
+  useEffect(() => {
+    setSecondsLeft(view.phase === 'PLAYING' ? (view.turnSecondsLeft ?? null) : null)
+    if (view.phase !== 'PLAYING' || view.turnSecondsLeft == null) return
+    const timer = window.setInterval(() => {
+      setSecondsLeft((current) => (current == null ? null : Math.max(0, current - 1)))
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [view.phase, view.roundNumber, view.turnSeatId, view.turnSecondsLeft])
 
   const nameOf = (id: string | null | undefined): string => {
     if (!id) return 'Player'
@@ -157,7 +168,13 @@ export default function LoveLetterGame({ view, seatId, players, onPlay }: Props)
               : inRound
                 ? `Waiting for ${nameOf(view.turnSeatId)}.`
                 : `Watching ${nameOf(view.turnSeatId)}’s turn.`}
+            {secondsLeft != null ? (
+              <span className={secondsLeft <= 10 ? 'timer urgent' : 'timer'}> · {secondsLeft}s left</span>
+            ) : null}
           </p>
+          {secondsLeft != null && secondsLeft <= 10 ? (
+            <p className="small">Time is almost up. When the timer reaches 0, a random legal move is played.</p>
+          ) : null}
 
           {view.lastPlay ? <p className="last-play">{describeLastPlay(view.lastPlay, nameOf)}</p> : null}
 

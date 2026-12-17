@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -35,8 +36,10 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -83,14 +86,48 @@ private val RoundtableColors = lightColorScheme(
     onSurfaceVariant = Muted,
 )
 
+private data class ConfirmRequest(
+    val title: String,
+    val message: String,
+    val confirmLabel: String,
+    val onConfirm: () -> Unit,
+)
+
 class MainActivity : ComponentActivity() {
+    internal var confirmStopRequest by mutableStateOf(false)
+        private set
+
+    internal fun consumeConfirmStopRequest(): Boolean {
+        val requested = confirmStopRequest
+        confirmStopRequest = false
+        return requested
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleIntent(intent)
         setContent {
             MaterialTheme(colorScheme = RoundtableColors) {
                 HostScreen()
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIntent(intent)
+    }
+
+    private fun handleIntent(intent: Intent?) {
+        if (intent?.action == ACTION_CONFIRM_STOP) {
+            confirmStopRequest = true
+            intent.action = null
+        }
+    }
+
+    companion object {
+        const val ACTION_CONFIRM_STOP = "com.shitdroid.roundtable.action.CONFIRM_STOP"
     }
 }
 
@@ -99,6 +136,23 @@ private fun HostScreen() {
     val context = LocalContext.current
     val state by HostSession.state.collectAsState()
     var permissionDenied by remember { mutableStateOf(false) }
+    var pendingConfirm by remember { mutableStateOf<ConfirmRequest?>(null) }
+    val activity = context as? MainActivity
+
+    fun askStopHosting() {
+        pendingConfirm = ConfirmRequest(
+            title = "Stop hosting?",
+            message = "The room closes and every guest is disconnected. This cannot be undone.",
+            confirmLabel = "Stop hosting",
+            onConfirm = { HostSession.stop(context) },
+        )
+    }
+
+    LaunchedEffect(activity?.confirmStopRequest) {
+        if (activity?.consumeConfirmStopRequest() == true) {
+            askStopHosting()
+        }
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -152,8 +206,9 @@ private fun HostScreen() {
 
             is HostUiState.Hosting -> HostingContent(
                 state = current,
-                onStop = { HostSession.stop(context) },
+                onStop = { askStopHosting() },
                 onRefresh = { HostSession.refreshAddresses() },
+                onAskConfirm = { pendingConfirm = it },
             )
 
             is HostUiState.Failed -> FailedContent(
@@ -161,6 +216,29 @@ private fun HostScreen() {
                 onRetry = ::onHostClick,
             )
         }
+    }
+
+    pendingConfirm?.let { request ->
+        AlertDialog(
+            onDismissRequest = { pendingConfirm = null },
+            title = { Text(request.title) },
+            text = { Text(request.message) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingConfirm = null
+                        request.onConfirm()
+                    },
+                ) {
+                    Text(request.confirmLabel, color = Green, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingConfirm = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 }
 
@@ -199,9 +277,12 @@ private fun HostingContent(
     state: HostUiState.Hosting,
     onStop: () -> Unit,
     onRefresh: () -> Unit,
+    onAskConfirm: (ConfirmRequest) -> Unit,
 ) {
     val context = LocalContext.current
     val primaryLink = state.addresses.firstOrNull()?.let { guestLink(it, state.port) }
+    val activeRound = (state.game == GAME_SECRET_NUMBER && state.roundState == "GUESSING") ||
+        (state.game == GAME_LOVE_LETTER && state.llPhase == "PLAYING")
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -275,7 +356,7 @@ private fun HostingContent(
             }
         }
         Button(
-            onClick = { openGuestLink(context, primaryLink) },
+            onClick = { openGuestLink(context, hostGuestLink(primaryLink, state.roomId, state.hostKey)) },
             modifier = Modifier.fillMaxWidth().height(52.dp),
             colors = ButtonDefaults.buttonColors(containerColor = Green, contentColor = Color.White),
         ) {
@@ -370,8 +451,31 @@ private fun HostingContent(
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = Ink,
+                    modifier = Modifier.weight(1f),
                 )
+                OutlinedButton(
+                    onClick = {
+                        onAskConfirm(
+                            ConfirmRequest(
+                                title = "Remove ${player.name}?",
+                                message = "Their seat and progress in this room are removed. They can join again with the room link.",
+                                confirmLabel = "Kick",
+                                onConfirm = { HostSession.kickPlayer(player.seatId) },
+                            ),
+                        )
+                    },
+                    enabled = !activeRound,
+                ) {
+                    Text("Kick")
+                }
             }
+        }
+        if (activeRound) {
+            Text(
+                text = "You cannot kick a player during a round.",
+                fontSize = 13.sp,
+                color = Muted,
+            )
         }
     }
 
@@ -385,14 +489,40 @@ private fun HostingContent(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             OutlinedButton(
-                onClick = { HostSession.selectGame(GAME_SECRET_NUMBER) },
+                onClick = {
+                    if (state.llPhase == "MATCH_OVER") {
+                        onAskConfirm(
+                            ConfirmRequest(
+                                title = "Switch to Secret Number?",
+                                message = "Switching clears the finished Love Letter match, including tokens and the winner.",
+                                confirmLabel = "Switch",
+                                onConfirm = { HostSession.selectGame(GAME_SECRET_NUMBER) },
+                            ),
+                        )
+                    } else {
+                        HostSession.selectGame(GAME_SECRET_NUMBER)
+                    }
+                },
                 modifier = Modifier.weight(1f),
                 enabled = state.game != GAME_SECRET_NUMBER,
             ) {
                 Text("Secret Number")
             }
             OutlinedButton(
-                onClick = { HostSession.selectGame(GAME_LOVE_LETTER) },
+                onClick = {
+                    if (state.llPhase == "MATCH_OVER") {
+                        onAskConfirm(
+                            ConfirmRequest(
+                                title = "Switch to Love Letter?",
+                                message = "Switching clears the finished Love Letter match, including tokens and the winner.",
+                                confirmLabel = "Switch",
+                                onConfirm = { HostSession.selectGame(GAME_LOVE_LETTER) },
+                            ),
+                        )
+                    } else {
+                        HostSession.selectGame(GAME_LOVE_LETTER)
+                    }
+                },
                 modifier = Modifier.weight(1f),
                 enabled = state.game != GAME_LOVE_LETTER,
             ) {
@@ -420,7 +550,21 @@ private fun HostingContent(
                 Text("Start round")
             }
             OutlinedButton(
-                onClick = { HostSession.revealRound() },
+                onClick = {
+                    val missing = state.players.size - state.guessedCount
+                    if (missing > 0) {
+                        onAskConfirm(
+                            ConfirmRequest(
+                                title = "Reveal now?",
+                                message = "$missing ${if (missing == 1) "player has" else "players have"} not guessed yet. They cannot guess after the reveal.",
+                                confirmLabel = "Reveal",
+                                onConfirm = { HostSession.revealRound() },
+                            ),
+                        )
+                    } else {
+                        HostSession.revealRound()
+                    }
+                },
                 modifier = Modifier.weight(1f),
                 enabled = state.roundState == "GUESSING",
             ) {
@@ -504,7 +648,16 @@ private fun HostingContent(
                 Text("Next round")
             }
             OutlinedButton(
-                onClick = { HostSession.newLoveLetterMatch() },
+                onClick = {
+                    onAskConfirm(
+                        ConfirmRequest(
+                            title = "Start a new match?",
+                            message = "This clears the current Love Letter match, including tokens and the winner.",
+                            confirmLabel = "New match",
+                            onConfirm = { HostSession.newLoveLetterMatch() },
+                        ),
+                    )
+                },
                 modifier = Modifier.weight(1f),
                 enabled = state.llPhase == "ROUND_OVER" || state.llPhase == "MATCH_OVER",
             ) {
@@ -539,6 +692,13 @@ private fun FailedContent(message: String, onRetry: () -> Unit) {
 }
 
 private fun guestLink(address: String, port: Int): String = "http://$address:$port/"
+
+/** Same room link, with the host-only key in the URL fragment. Do not share this link. */
+private fun hostGuestLink(link: String, roomId: String, hostKey: String): String {
+    if (hostKey.isBlank()) return link
+    val base = if (link.endsWith("/")) link else "$link/"
+    return "${base}r/$roomId#host=$hostKey"
+}
 
 private fun shareGuestLink(context: Context, link: String, roomId: String) {
     val intent = Intent(Intent.ACTION_SEND).apply {

@@ -31,6 +31,7 @@ sealed interface HostUiState {
         val llRoundWinnerSeatIds: List<String> = emptyList(),
         val llMatchWinnerSeatId: String? = null,
         val llActivePlayers: List<PlayerView> = emptyList(),
+        val hostKey: String = "",
     ) : HostUiState
 
     data class Failed(val message: String) : HostUiState
@@ -68,4 +69,5 @@ object HostSession {
     fun startLoveLetterMatch() { HostService.instance?.startLoveLetterMatch() }
     fun nextLoveLetterRound() { HostService.instance?.nextLoveLetterRound() }
     fun newLoveLetterMatch() { HostService.instance?.newLoveLetterMatch() }
+    fun kickPlayer(seatId: String) { HostService.instance?.kickPlayer(seatId) }
 }

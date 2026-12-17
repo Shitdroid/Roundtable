@@ -23,9 +23,13 @@ import io.ktor.websocket.readText
 import java.net.URI
 import java.util.UUID
 import kotlin.random.Random
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
@@ -52,6 +56,7 @@ data class RoomSnapshot(
     val seats: List<SeatSnapshot> = emptyList(),
     val game: String = GAME_SECRET_NUMBER,
     val loveLetter: LoveLetterSnapshot? = null,
+    val turnDeadlineAtMs: Long? = null,
 )
 
 /** Public host controls only. Never holds Love Letter hands, deck, peeks or hidden cards. */
@@ -75,7 +80,13 @@ class RoomHub(
     val roomId: String,
     private val maxSeats: Int = MAX_SEATS,
     snapshot: RoomSnapshot? = null,
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val turnMillis: Long = DEFAULT_TURN_MILLIS,
+    private val timerScope: CoroutineScope? = null,
+    private val random: Random = Random.Default,
 ) {
+    /** Secret shared with the host phone. The host browser tab sends it on join to get host controls. */
+    val hostKey: String = UUID.randomUUID().toString().replace("-", "")
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -88,6 +99,7 @@ class RoomHub(
         var token: String,
         var session: DefaultWebSocketServerSession? = null,
         var connected: Boolean = false,
+        var isHost: Boolean = false,
     )
 
     private val seats = LinkedHashMap<String, Seat>()
@@ -101,6 +113,10 @@ class RoomHub(
 
     private var game = GAME_SECRET_NUMBER
     private var loveLetter = LoveLetterMatch()
+
+    private var activeTurnKey: String? = null
+    private var turnDeadlineAtMs: Long? = null
+    private var turnTimerJob: Job? = null
 
     private val _players = MutableStateFlow<List<PlayerView>>(emptyList())
     val players: StateFlow<List<PlayerView>> = _players.asStateFlow()
@@ -119,6 +135,10 @@ class RoomHub(
             winnerSeatId = snapshot.winnerSeatId
             game = if (snapshot.game == GAME_LOVE_LETTER) GAME_LOVE_LETTER else GAME_SECRET_NUMBER
             snapshot.loveLetter?.let { saved -> loveLetter.restore(saved) }
+            if (game == GAME_LOVE_LETTER && loveLetter.phase == LlPhase.PLAYING && loveLetter.turnSeatId != null) {
+                activeTurnKey = turnKeyLocked()
+                turnDeadlineAtMs = snapshot.turnDeadlineAtMs ?: (clock() + turnMillis)
+            }
             guesses.clear()
             guesses.putAll(snapshot.guesses)
             seats.clear()
@@ -133,6 +153,7 @@ class RoomHub(
                 if (seatSnapshot.guess != null) guesses[seatSnapshot.id] = seatSnapshot.guess
             }
             updateHostGameLocked()
+            scheduleTurnTimerLocked()
         }
     }
 
@@ -157,6 +178,11 @@ class RoomHub(
             game = game,
             loveLetter = if (game == GAME_LOVE_LETTER || loveLetter.phase != LlPhase.LOBBY) {
                 loveLetter.snapshot()
+            } else {
+                null
+            },
+            turnDeadlineAtMs = if (game == GAME_LOVE_LETTER && loveLetter.phase == LlPhase.PLAYING) {
+                turnDeadlineAtMs
             } else {
                 null
             },
@@ -228,6 +254,7 @@ class RoomHub(
                                 existing.session = session
                                 existing.connected = true
                                 existing.name = name
+                                if (join.hostKey != null) existing.isHost = join.hostKey == hostKey
                                 outcomeSeatId = existing.id
                                 outcomeToken = existing.token
                                 outcomeName = existing.name
@@ -238,7 +265,8 @@ class RoomHub(
                                 } else {
                                     val id = "s${++nextSeatNumber}"
                                     val newToken = newToken()
-                                    seats[id] = Seat(id, name, newToken, session, true)
+                                    val isHost = join.hostKey != null && join.hostKey == hostKey
+                                    seats[id] = Seat(id, name, newToken, session, true, isHost)
                                     outcomeSeatId = id
                                     outcomeToken = newToken
                                     outcomeName = name
@@ -323,6 +351,7 @@ class RoomHub(
                                 return@withLock false
                             }
                             updateHostGameLocked()
+                            scheduleTurnTimerLocked()
                             true
                         }
                         if (accepted) {
@@ -334,6 +363,23 @@ class RoomHub(
                                 "BAD_PLAY",
                                 playError ?: "You cannot play that card now.",
                             )
+                        }
+                    }
+
+                    MessageType.KICK -> {
+                        val id = seatId ?: continue
+                        val targetId = message.kick?.seatId
+                        if (targetId.isNullOrBlank()) {
+                            sendError(session, message.requestId, "BAD_KICK", "Choose a player to remove.")
+                            continue
+                        }
+                        if (targetId == id) {
+                            sendError(session, message.requestId, "BAD_KICK", "You cannot remove yourself. Leave the room instead.")
+                            continue
+                        }
+                        val kickError = kickSeat(targetId, byHostSeatId = id)
+                        if (kickError != null) {
+                            sendError(session, message.requestId, "CANNOT_KICK", kickError)
                         }
                     }
 
@@ -363,6 +409,7 @@ class RoomHub(
             winnerSeatId = null
             loveLetter = LoveLetterMatch()
             updateHostGameLocked()
+            scheduleTurnTimerLocked()
             true
         }
         if (changed) broadcastView()
@@ -412,6 +459,7 @@ class RoomHub(
             val connected = seats.values.filter { it.connected }.map { it.id }
             if (!loveLetter.startMatch(connected)) return@withLock false
             updateHostGameLocked()
+            scheduleTurnTimerLocked()
             true
         }
         if (started) broadcastView()
@@ -422,6 +470,7 @@ class RoomHub(
             if (game != GAME_LOVE_LETTER) return@withLock false
             if (!loveLetter.nextRound()) return@withLock false
             updateHostGameLocked()
+            scheduleTurnTimerLocked()
             true
         }
         if (started) broadcastView()
@@ -433,9 +482,108 @@ class RoomHub(
             if (loveLetter.phase == LlPhase.LOBBY) return@withLock false
             loveLetter.resetToLobby()
             updateHostGameLocked()
+            scheduleTurnTimerLocked()
             true
         }
         if (reset) broadcastView()
+    }
+
+    /**
+     * Removes a player. [byHostSeatId] is null when the Android host app calls
+     * this; otherwise that seat must be the host browser seat. Blocked during a
+     * round. Returns null on success or a player-facing error message.
+     */
+    suspend fun kickSeat(targetSeatId: String, byHostSeatId: String? = null): String? {
+        var error: String? = null
+        var sessionToClose: DefaultWebSocketServerSession? = null
+        val removed = mutex.withLock {
+            val target = seats[targetSeatId]
+            if (target == null) {
+                error = "That player is not in the room."
+                return@withLock false
+            }
+            if (byHostSeatId != null) {
+                val caller = seats[byHostSeatId]
+                if (caller == null || !caller.isHost) {
+                    error = "Only the host can remove a player."
+                    return@withLock false
+                }
+            }
+            if (inActiveRoundLocked()) {
+                error = "You cannot remove a player during a round."
+                return@withLock false
+            }
+            sessionToClose = target.session
+            seats.remove(targetSeatId)
+            guesses.remove(targetSeatId)
+            if (game == GAME_LOVE_LETTER) loveLetter.removeSeat(targetSeatId)
+            _players.value = connectedPlayersLocked()
+            updateHostGameLocked()
+            scheduleTurnTimerLocked()
+            true
+        }
+        if (!removed) return error
+        val session = sessionToClose
+        if (session != null) {
+            runCatching { sendError(session, null, "KICKED", "The host removed you from the room.") }
+            runCatching { session.close(CloseReason(CloseReason.Codes.NORMAL, "kicked")) }
+        }
+        broadcastView()
+        return null
+    }
+
+    private fun inActiveRoundLocked(): Boolean =
+        (game == GAME_SECRET_NUMBER && roundState == "GUESSING") ||
+            (game == GAME_LOVE_LETTER && loveLetter.phase == LlPhase.PLAYING)
+
+    private fun turnKeyLocked(): String? {
+        if (game != GAME_LOVE_LETTER || loveLetter.phase != LlPhase.PLAYING) return null
+        val seatId = loveLetter.turnSeatId ?: return null
+        return "${loveLetter.roundNumber}:$seatId"
+    }
+
+    /** Resets the 60 second turn clock when a new turn starts and arms its timer. */
+    private fun scheduleTurnTimerLocked() {
+        val key = turnKeyLocked()
+        if (key == null) {
+            turnTimerJob?.cancel()
+            turnTimerJob = null
+            activeTurnKey = null
+            turnDeadlineAtMs = null
+            return
+        }
+        if (key != activeTurnKey) {
+            activeTurnKey = key
+            turnDeadlineAtMs = clock() + turnMillis
+        }
+        turnTimerJob?.cancel()
+        turnTimerJob = null
+        val scope = timerScope ?: return
+        val deadline = turnDeadlineAtMs ?: (clock() + turnMillis).also { turnDeadlineAtMs = it }
+        turnTimerJob = scope.launch {
+            val wait = (deadline - clock()).coerceAtLeast(0L)
+            if (wait > 0) delay(wait)
+            autoPlayExpiredTurn(key)
+        }
+    }
+
+    private suspend fun autoPlayExpiredTurn(key: String) {
+        // This coroutine is the timer job; it finishes after this turn.
+        turnTimerJob = null
+        var changed = false
+        mutex.withLock {
+            if (turnKeyLocked() != key) return@withLock
+            val seatId = loveLetter.turnSeatId ?: return@withLock
+            val error = loveLetter.autoPlay(seatId, random)
+            if (error != null) {
+                // Never leave a turn stuck: try again after another full turn.
+                turnDeadlineAtMs = clock() + turnMillis
+            }
+            updateHostGameLocked()
+            scheduleTurnTimerLocked()
+            changed = error == null
+        }
+        if (changed) broadcastView()
     }
 
     private fun computeWinner(): String? {
@@ -524,10 +672,21 @@ class RoomHub(
             game = game,
             loveLetter = if (game == GAME_LOVE_LETTER) {
                 val base = loveLetter.viewFor(viewerSeatId)
-                base.copy(seatNames = base.activeSeatIds.associateWith { seats[it]?.name ?: "Player" })
+                val secondsLeft = if (loveLetter.phase == LlPhase.PLAYING) {
+                    turnDeadlineAtMs?.let { deadline ->
+                        ((deadline - clock() + 999) / 1000).coerceAtLeast(0).toInt()
+                    }
+                } else {
+                    null
+                }
+                base.copy(
+                    seatNames = base.activeSeatIds.associateWith { seats[it]?.name ?: "Player" },
+                    turnSecondsLeft = secondsLeft,
+                )
             } else {
                 null
             },
+            youAreHost = viewerSeatId != null && seats[viewerSeatId]?.isHost == true,
         )
     }
 
@@ -537,7 +696,9 @@ class RoomHub(
             if (seat != null && seat.session === session) {
                 seats.remove(seatId)
                 guesses.remove(seatId)
+                if (game == GAME_LOVE_LETTER) loveLetter.removeSeat(seatId)
                 _players.value = connectedPlayersLocked()
+                scheduleTurnTimerLocked()
                 updateHostGameLocked()
                 true
             } else {
@@ -601,5 +762,9 @@ class RoomHub(
             hostHeader.substringBefore(":")
         }
         return originHost.equals(hostName, ignoreCase = true)
+    }
+
+    companion object {
+        const val DEFAULT_TURN_MILLIS = 60_000L
     }
 }

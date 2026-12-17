@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
+import {
+  ConfirmDialog,
+  InfoDrawer,
+  PlayersDrawer,
+  type ConfirmRequest,
+  type DrawerKind,
+} from './Drawers'
 import LoveLetterGame from './LoveLetterGame'
 import {
-  MAX_SEATS,
   PROTOCOL_VERSION,
   type ClientMessage,
   type GameId,
@@ -24,6 +30,27 @@ const STOP_RECONNECT_CODES = new Set([
 
 function tokenKey(roomId: string): string {
   return `roundtable.guestToken.${roomId}`
+}
+
+function hostKeyKey(roomId: string): string {
+  return `roundtable.hostKey.${roomId}`
+}
+
+// The host phone opens the room with #host=<key>. Keep the key in this tab only
+// and remove it from the address bar so it is not shared by accident.
+function loadHostKey(roomId: string): string {
+  try {
+    const params = new URLSearchParams(window.location.hash.slice(1))
+    const fromHash = params.get('host') ?? ''
+    if (fromHash) {
+      window.sessionStorage.setItem(hostKeyKey(roomId), fromHash)
+      window.history.replaceState(null, '', window.location.pathname + window.location.search)
+      return fromHash
+    }
+    return window.sessionStorage.getItem(hostKeyKey(roomId)) ?? ''
+  } catch {
+    return ''
+  }
 }
 
 function roomIdFromPath(): string {
@@ -96,12 +123,17 @@ export default function App() {
   const [guessValue, setGuessValue] = useState<string>('')
   const [error, setError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
+  const [youAreHost, setYouAreHost] = useState(false)
+  const [drawer, setDrawer] = useState<DrawerKind>(null)
+  const [confirm, setConfirm] = useState<ConfirmRequest | null>(null)
+  const [hostKey] = useState(() => loadHostKey(roomId))
 
   const socketRef = useRef<WebSocket | null>(null)
   const heartbeatRef = useRef<number | null>(null)
   const reconnectTimerRef = useRef<number | null>(null)
   const nameRef = useRef<string>('')
   const tokenRef = useRef<string>(loadSavedToken(roomId))
+  const hostKeyRef = useRef<string>(hostKey)
   const shouldReconnectRef = useRef(false)
   const hasJoinedRef = useRef(false)
   const attemptRef = useRef(0)
@@ -156,7 +188,12 @@ export default function App() {
         v: PROTOCOL_VERSION,
         type: 'JOIN',
         requestId: 'join-1',
-        join: { name: displayName, roomId, token: tokenRef.current || undefined },
+        join: {
+          name: displayName,
+          roomId,
+          token: tokenRef.current || undefined,
+          hostKey: hostKeyRef.current || undefined,
+        },
       }
       socket.send(JSON.stringify(message))
       heartbeatRef.current = window.setInterval(() => {
@@ -192,6 +229,7 @@ export default function App() {
         setWinnerSeatId(message.view.winnerSeatId ?? null)
         setGame(message.view.game ?? 'SECRET_NUMBER')
         setLoveLetter(message.view.loveLetter ?? null)
+        setYouAreHost(message.view.youAreHost ?? false)
       } else if (message.type === 'ERROR') {
         const code = message.error?.code ?? ''
         const text = message.error?.message ?? 'Something went wrong.'
@@ -204,6 +242,24 @@ export default function App() {
           setPlayers([])
           setLoveLetter(null)
           setGame('SECRET_NUMBER')
+          setYouAreHost(false)
+          setStatus('idle')
+        } else if (code === 'KICKED') {
+          shouldReconnectRef.current = false
+          clearReconnectTimer()
+          closeSocket()
+          clearToken(roomId)
+          tokenRef.current = ''
+          setSeatId(null)
+          setPlayers([])
+          setGuessedSeatIds([])
+          setTarget(null)
+          setGuesses([])
+          setWinnerSeatId(null)
+          setLoveLetter(null)
+          setGame('SECRET_NUMBER')
+          setYouAreHost(false)
+          setDrawer(null)
           setStatus('idle')
         } else if (!hasJoinedRef.current) {
           if (STOP_RECONNECT_CODES.has(code)) {
@@ -283,6 +339,40 @@ export default function App() {
     setPlayers([])
     setLoveLetter(null)
     setGame('SECRET_NUMBER')
+    setYouAreHost(false)
+  }
+
+  /** Leaves the seat for good: tells the server, drops the reconnect token, keeps the name. */
+  function leaveRoom() {
+    shouldReconnectRef.current = false
+    clearReconnectTimer()
+    const socket = socketRef.current
+    if (socket && socket.readyState === WebSocket.OPEN) {
+      const message: ClientMessage = { v: PROTOCOL_VERSION, type: 'LEAVE' }
+      socket.send(JSON.stringify(message))
+    }
+    closeSocket()
+    clearToken(roomId)
+    tokenRef.current = ''
+    setStatus('idle')
+    setSeatId(null)
+    setPlayers([])
+    setGuessedSeatIds([])
+    setTarget(null)
+    setGuesses([])
+    setWinnerSeatId(null)
+    setLoveLetter(null)
+    setGame('SECRET_NUMBER')
+    setYouAreHost(false)
+    setError(null)
+    setDrawer(null)
+  }
+
+  function kickPlayer(targetSeatId: string) {
+    const socket = socketRef.current
+    if (!socket || socket.readyState !== WebSocket.OPEN) return
+    const message: ClientMessage = { v: PROTOCOL_VERSION, type: 'KICK', kick: { seatId: targetSeatId } }
+    socket.send(JSON.stringify(message))
   }
 
   function submitGuess() {
@@ -313,25 +403,55 @@ export default function App() {
   }
 
   function changeName() {
-    shouldReconnectRef.current = false
-    clearReconnectTimer()
-    closeSocket()
-    setStatus('idle')
-    setSeatId(null)
-    setPlayers([])
-    setLoveLetter(null)
-    setGame('SECRET_NUMBER')
-    setError(null)
+    leaveRoom()
     try {
       window.localStorage.removeItem(NAME_KEY)
     } catch {
       // Ignore.
     }
-    clearToken(roomId)
-    tokenRef.current = ''
     setName('')
     nameRef.current = ''
   }
+
+  function askChangeName() {
+    setConfirm({
+      title: 'Use a different name?',
+      message: 'You will leave this room and lose your seat. You can join again with a new name.',
+      confirmLabel: 'Leave and change name',
+      onConfirm: () => {
+        setConfirm(null)
+        changeName()
+      },
+    })
+  }
+
+  function askLeave() {
+    setConfirm({
+      title: 'Leave room?',
+      message: 'You will lose your seat in this room. To rejoin, enter your name again.',
+      confirmLabel: 'Leave room',
+      onConfirm: () => {
+        setConfirm(null)
+        leaveRoom()
+      },
+    })
+  }
+
+  function askKick(player: PlayerView) {
+    setConfirm({
+      title: `Kick ${player.name}?`,
+      message: 'They are removed from the room and lose their seat. They can join again with the room link.',
+      confirmLabel: 'Kick',
+      onConfirm: () => {
+        setConfirm(null)
+        kickPlayer(player.seatId)
+      },
+    })
+  }
+
+  const kickDisabled =
+    (game === 'SECRET_NUMBER' && roundState === 'GUESSING') ||
+    (game === 'LOVE_LETTER' && loveLetter?.phase === 'PLAYING')
 
   useEffect(() => {
     const savedName = loadSavedName()
@@ -378,7 +498,19 @@ export default function App() {
   return (
     <main className="shell">
       <header className="head">
-        <span className="eyebrow">Roundtable · network spike</span>
+        <div className="row">
+          <span className="eyebrow">Roundtable · local party</span>
+          {status !== 'idle' ? (
+            <div className="head-actions">
+              <button type="button" className="icon-btn" onClick={() => setDrawer('players')}>
+                Players
+              </button>
+              <button type="button" className="icon-btn" onClick={() => setDrawer('info')}>
+                Rules
+              </button>
+            </div>
+          ) : null}
+        </div>
         <h1>Join the table.</h1>
       </header>
 
@@ -418,21 +550,10 @@ export default function App() {
 
         {status === 'joined' ? (
           <div className="joined">
-            <p className="ok">You are in as {myName ?? 'guest'}.</p>
-            <h3>
-              Players ({players.length} / {MAX_SEATS})
-            </h3>
-            <ul className="players">
-              {players.map((player) => (
-                <li key={player.seatId}>
-                  <span className="avatar">{player.name.slice(0, 1).toUpperCase()}</span>
-                  <span>
-                    {player.name}
-                    {player.seatId === seatId ? ' (you)' : ''}
-                  </span>
-                </li>
-              ))}
-            </ul>
+            <p className="ok">
+              You are in as {myName ?? 'guest'}.
+              {youAreHost ? ' You are the host.' : ''}
+            </p>
             {game === 'LOVE_LETTER' && loveLetter ? (
               <LoveLetterGame view={loveLetter} seatId={seatId} players={players} onPlay={playLoveLetter} />
             ) : (
@@ -483,7 +604,7 @@ export default function App() {
                 ) : null}
               </section>
             )}
-            <button type="button" className="primary" onClick={changeName}>
+            <button type="button" className="primary" onClick={askChangeName}>
               Use a different name
             </button>
           </div>
@@ -502,7 +623,7 @@ export default function App() {
                 Stop
               </button>
             </div>
-            <button type="button" className="primary" onClick={changeName}>
+            <button type="button" className="primary" onClick={askChangeName}>
               Use a different name
             </button>
           </div>
@@ -518,6 +639,24 @@ export default function App() {
       <p className="hint">
         Keep this page open while the host keeps the room open. Your name and seat are saved on this phone, so a reload or dropped connection rejoins on its own. Opening this link in a newer tab moves the seat to that tab.
       </p>
+
+      {drawer === 'players' ? (
+        <PlayersDrawer
+          players={players}
+          seatId={seatId}
+          canAct={status === 'joined'}
+          youAreHost={youAreHost && status === 'joined'}
+          kickDisabled={kickDisabled}
+          kickDisabledReason="You cannot kick a player during a round."
+          onKick={askKick}
+          onLeave={askLeave}
+          onClose={() => setDrawer(null)}
+        />
+      ) : null}
+
+      {drawer === 'info' ? <InfoDrawer game={game} onClose={() => setDrawer(null)} /> : null}
+
+      {confirm ? <ConfirmDialog request={confirm} onCancel={() => setConfirm(null)} /> : null}
     </main>
   )
 }

@@ -5,12 +5,16 @@ export type GameId = 'SECRET_NUMBER' | 'LOVE_LETTER'
 
 export interface ClientMessage {
   v: number
-  type: 'JOIN' | 'LEAVE' | 'HEARTBEAT' | 'GUESS' | 'LL_PLAY'
+  type: 'JOIN' | 'LEAVE' | 'HEARTBEAT' | 'GUESS' | 'LL_PLAY' | 'KICK'
   requestId?: string
   join?: {
     name: string
     roomId: string
     token?: string
+    hostKey?: string
+  }
+  kick?: {
+    seatId: string
   }
   guess?: {
     value: number
@@ -80,6 +84,7 @@ export interface LoveLetterView {
   roundEndReason?: string | null
   revealedHands: LlRevealedCard[]
   matchWinnerSeatId?: string | null
+  turnSecondsLeft?: number | null
 }
 
 export interface ServerMessage {
@@ -105,6 +110,7 @@ export interface ServerMessage {
     winnerSeatId?: string | null
     game?: GameId
     loveLetter?: LoveLetterView | null
+    youAreHost?: boolean
   }
   error?: {
     code: string

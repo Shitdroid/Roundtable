@@ -1,5 +1,6 @@
 package com.shitdroid.roundtable.server
 
+import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -178,6 +179,63 @@ class LoveLetterMatchTest {
         assertEquals("a", ended.matchWinnerSeatId)
         assertEquals(7, ended.tokens["a"])
         assertTrue(!match.nextRound())
+    }
+
+    @Test
+    fun autoPlayMakesALegalRandomMoveAndPassesTheTurn() {
+        val deck = listOf(1, 1, 1, 1, 7, 2, 6, 1, 2, 3, 3, 4, 4, 5, 5, 8)
+        val match = game(deck)
+        assertTrue(match.startMatch(listOf("a", "b")))
+        assertEquals(listOf(7, 6), match.viewFor("a").hand)
+
+        // Only the Countess is legal while holding the King.
+        assertNull(match.autoPlay("a", Random(1)))
+        val after = match.viewFor("a")
+        assertEquals(LlCard.COUNTESS, after.lastPlay?.cardValue)
+        assertEquals("b", after.turnSeatId)
+        assertEquals(LlPhase.PLAYING, after.phase)
+
+        // A seat cannot auto play out of turn.
+        assertNotNull(match.autoPlay("a", Random(1)))
+    }
+
+    @Test
+    fun removingPlayerDuringRoundEliminatesThemAndPassesTheTurn() {
+        val deck = listOf(1, 1, 1, 1, 4, 2, 1, 2, 3, 3, 4, 5, 5, 6, 7, 8)
+        val match = game(deck)
+        assertTrue(match.startMatch(listOf("a", "b", "c")))
+        assertEquals("a", match.viewFor("a").turnSeatId)
+
+        assertTrue(match.removeSeat("a"))
+        val view = match.viewFor("b")
+        assertEquals(LlPhase.PLAYING, view.phase)
+        assertEquals("b", view.turnSeatId)
+        assertTrue("a" in view.eliminatedSeatIds)
+        assertTrue(view.hand.isNotEmpty())
+    }
+
+    @Test
+    fun removingPlayerBetweenRoundsUpdatesTheMatchOrReturnsToLobby() {
+        val base = game(LlCard.FULL_DECK)
+        assertTrue(base.startMatch(listOf("a", "b", "c")))
+        val roundOver = base.snapshot().copy(
+            phase = LlPhase.ROUND_OVER,
+            turnSeatId = null,
+            roundWinnerSeatIds = listOf("a"),
+            tokens = mapOf("a" to 1, "b" to 0, "c" to 0),
+        )
+        val match = game(LlCard.FULL_DECK)
+        match.restore(roundOver)
+
+        assertTrue(match.removeSeat("c"))
+        val after = match.viewFor("a")
+        assertEquals(LlPhase.ROUND_OVER, after.phase)
+        assertEquals(listOf("a", "b"), after.activeSeatIds)
+
+        assertTrue(match.removeSeat("b"))
+        val lobby = match.viewFor("a")
+        assertEquals(LlPhase.LOBBY, lobby.phase)
+        assertTrue(lobby.activeSeatIds.isEmpty())
     }
 
     @Test
