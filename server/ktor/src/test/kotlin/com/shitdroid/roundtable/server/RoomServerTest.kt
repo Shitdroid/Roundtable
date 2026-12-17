@@ -3,6 +3,8 @@ package com.shitdroid.roundtable.server
 import com.shitdroid.roundtable.protocol.ClientMessage
 import com.shitdroid.roundtable.protocol.GAME_LOVE_LETTER
 import com.shitdroid.roundtable.protocol.GAME_SECRET_NUMBER
+import com.shitdroid.roundtable.protocol.HostAction
+import com.shitdroid.roundtable.protocol.HostActionPayload
 import com.shitdroid.roundtable.protocol.JoinPayload
 import com.shitdroid.roundtable.protocol.MessageType
 import com.shitdroid.roundtable.protocol.PROTOCOL_VERSION
@@ -14,6 +16,7 @@ import io.ktor.client.plugins.websocket.webSocket
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsText
+import io.ktor.client.statement.readRawBytes
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -351,6 +354,84 @@ class RoomServerTest {
     }
 
     @Test
+    fun qrRouteReturnsAPngForTheRoomLink() = testApplication {
+        application { roundtableModule(room, assets) }
+        val response = client.get("/qr/R7K4") {
+            header(HttpHeaders.Host, "192.168.1.5:8080")
+        }
+        assertEquals(HttpStatusCode.OK, response.status)
+        assertEquals(ContentType.Image.PNG, response.contentType()?.withoutParameters())
+        val bytes = response.readRawBytes()
+        assertTrue(bytes.size > 100, "size=${bytes.size}")
+        assertEquals(0x89.toByte(), bytes[0])
+        assertEquals('P'.code.toByte(), bytes[1])
+
+        assertEquals(HttpStatusCode.NotFound, client.get("/qr/ZZZZ").status)
+    }
+
+    @Test
+    fun hostBrowserRunsHostActionsAndGuestsCannot() = testApplication {
+        val hub = RoomHub(room.roomId)
+        application { roundtableModule(room, assets, hub = hub) }
+        val wsClient = createClient { install(WebSockets) }
+
+        wsClient.webSocket("/ws") {
+            val host = this
+            send(joinMessage("Host", requestId = "h1", hostKey = hub.hostKey))
+            val hostJoined = receiveServerMessage()
+            assertEquals(MessageType.JOINED, hostJoined.type)
+            host.awaitView { it.players.size == 1 && it.youAreHost }
+
+            wsClient.webSocket("/ws") {
+                val guest = this
+                send(joinMessage("Ari", requestId = "a1"))
+                assertEquals(MessageType.JOINED, receiveServerMessage().type)
+                val guestView = guest.awaitView { it.players.size == 2 }
+                assertTrue(!guestView.youAreHost)
+                host.awaitView { it.players.size == 2 }
+
+                // A guest cannot use host actions.
+                guest.send(hostActionMessage(HostAction.START_ROUND))
+                guest.awaitError("CANNOT_HOST_ACTION")
+
+                // The host browser picks Love Letter and runs a match.
+                host.send(hostActionMessage(HostAction.SELECT_GAME, GAME_LOVE_LETTER))
+                assertEquals(GAME_LOVE_LETTER, host.awaitView { it.game == GAME_LOVE_LETTER }.game)
+                guest.awaitView { it.game == GAME_LOVE_LETTER }
+
+                host.send(hostActionMessage(HostAction.START_LL_MATCH))
+                host.awaitView { it.loveLetter?.phase == "PLAYING" }
+                guest.awaitView { it.loveLetter?.phase == "PLAYING" }
+
+                host.send(hostActionMessage(HostAction.NEW_LL_MATCH))
+                host.awaitView { it.loveLetter?.phase == "LOBBY" }
+                guest.awaitView { it.loveLetter?.phase == "LOBBY" }
+
+                // Switch to Secret Number and run one round.
+                host.send(hostActionMessage(HostAction.SELECT_GAME, GAME_SECRET_NUMBER))
+                host.awaitView { it.game == GAME_SECRET_NUMBER }
+                guest.awaitView { it.game == GAME_SECRET_NUMBER }
+
+                host.send(hostActionMessage(HostAction.START_ROUND))
+                host.awaitView { it.roundState == "GUESSING" }
+                guest.awaitView { it.roundState == "GUESSING" }
+
+                host.send(hostActionMessage(HostAction.REVEAL_ROUND))
+                host.awaitView { it.roundState == "REVEALED" }
+                guest.awaitView { it.roundState == "REVEALED" }
+
+                host.send(hostActionMessage(HostAction.NEW_ROUND))
+                val lobby = host.awaitView { it.roundState == "LOBBY" }
+                assertEquals("LOBBY", lobby.roundState)
+                guest.awaitView { it.roundState == "LOBBY" }
+
+                host.send(hostActionMessage("NOT_A_REAL_ACTION"))
+                host.awaitError("BAD_ACTION")
+            }
+        }
+    }
+
+    @Test
     fun foreignBrowserOriginIsRejected() = testApplication {
         application { roundtableModule(room, assets) }
         val wsClient = createClient { install(WebSockets) }
@@ -383,6 +464,13 @@ class RoomServerTest {
                 requestId = requestId,
                 join = JoinPayload(name = name, roomId = roomId, token = token, hostKey = hostKey),
             ),
+        ),
+    )
+
+    private fun hostActionMessage(action: String, game: String? = null): Frame.Text = Frame.Text(
+        json.encodeToString(
+            ClientMessage.serializer(),
+            ClientMessage(type = MessageType.HOST_ACTION, hostAction = HostActionPayload(action, game)),
         ),
     )
 

@@ -13,6 +13,17 @@ const val GAME_SECRET_NUMBER = "SECRET_NUMBER"
 const val GAME_LOVE_LETTER = "LOVE_LETTER"
 const val LL_MAX_PLAYERS = 4
 
+/** Host controls a host browser seat can request with a HOST_ACTION message. */
+object HostAction {
+    const val SELECT_GAME = "SELECT_GAME"
+    const val START_ROUND = "START_ROUND"
+    const val REVEAL_ROUND = "REVEAL_ROUND"
+    const val NEW_ROUND = "NEW_ROUND"
+    const val START_LL_MATCH = "START_LL_MATCH"
+    const val NEXT_LL_ROUND = "NEXT_LL_ROUND"
+    const val NEW_LL_MATCH = "NEW_LL_MATCH"
+}
+
 /** Message type strings shared by the host and the guest web client. */
 object MessageType {
     // Client -> server
@@ -22,6 +33,7 @@ object MessageType {
     const val GUESS = "GUESS"
     const val LL_PLAY = "LL_PLAY"
     const val KICK = "KICK"
+    const val HOST_ACTION = "HOST_ACTION"
 
     // Server -> client
     const val JOINED = "JOINED"
@@ -38,6 +50,13 @@ data class ClientMessage(
     val guess: GuessPayload? = null,
     val playCard: LlPlayPayload? = null,
     val kick: KickPayload? = null,
+    val hostAction: HostActionPayload? = null,
+)
+
+@Serializable
+data class HostActionPayload(
+    val action: String,
+    val game: String? = null,
 )
 
 @Serializable

@@ -3,8 +3,10 @@ import {
   ConfirmDialog,
   InfoDrawer,
   PlayersDrawer,
+  ThemeDrawer,
   type ConfirmRequest,
   type DrawerKind,
+  type HostControls,
 } from './Drawers'
 import LoveLetterGame from './LoveLetterGame'
 import {
@@ -15,6 +17,7 @@ import {
   type PlayerView,
   type ServerMessage,
 } from './protocol'
+import { applyTheme, loadTheme, saveTheme, type ThemeState } from './theme'
 
 type Status = 'idle' | 'connecting' | 'joined' | 'reconnecting'
 
@@ -103,6 +106,66 @@ function saveName(name: string) {
   }
 }
 
+function JoinQrCard({ roomId }: { roomId: string }) {
+  const [copied, setCopied] = useState(false)
+  const link = `${window.location.origin}/r/${roomId}`
+  const hostName = window.location.hostname
+  const localOnly =
+    hostName === 'localhost' || hostName === '127.0.0.1' || hostName === '::1' || hostName === '[::1]'
+
+  async function copyLink() {
+    let ok = false
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(link)
+        ok = true
+      } else {
+        const area = document.createElement('textarea')
+        area.value = link
+        area.setAttribute('readonly', '')
+        area.style.position = 'fixed'
+        area.style.opacity = '0'
+        document.body.appendChild(area)
+        area.select()
+        try {
+          ok = document.execCommand('copy')
+        } catch {
+          ok = false
+        }
+        document.body.removeChild(area)
+      }
+    } catch {
+      ok = false
+    }
+    if (ok) {
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 2000)
+    }
+  }
+
+  return (
+    <div className="join-card">
+      <div className="stack">
+        <h3>Invite players</h3>
+        <p className="small">Guests scan this code on the same Wi-Fi, or open the link.</p>
+      </div>
+      <div className="join-qr">
+        <img src={`/qr/${roomId}`} alt={`QR code to join room ${roomId}`} width={190} height={190} />
+      </div>
+      <p className="join-link">{link}</p>
+      <button type="button" className="secondary" onClick={copyLink}>
+        {copied ? 'Copied' : 'Copy link'}
+      </button>
+      {localOnly ? (
+        <p className="notice">
+          This page is open on localhost, so guests cannot use this link. Open the room from the
+          host phone link to get a Wi-Fi address.
+        </p>
+      ) : null}
+    </div>
+  )
+}
+
 export default function App() {
   const roomId = roomIdFromPath()
   const [name, setName] = useState(loadSavedName)
@@ -127,6 +190,7 @@ export default function App() {
   const [drawer, setDrawer] = useState<DrawerKind>(null)
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null)
   const [hostKey] = useState(() => loadHostKey(roomId))
+  const [theme, setTheme] = useState<ThemeState>(loadTheme)
 
   const socketRef = useRef<WebSocket | null>(null)
   const heartbeatRef = useRef<number | null>(null)
@@ -137,6 +201,11 @@ export default function App() {
   const shouldReconnectRef = useRef(false)
   const hasJoinedRef = useRef(false)
   const attemptRef = useRef(0)
+
+  useEffect(() => {
+    applyTheme(theme)
+    saveTheme(theme)
+  }, [theme])
 
   function clearHeartbeat() {
     if (heartbeatRef.current !== null) {
@@ -375,6 +444,17 @@ export default function App() {
     socket.send(JSON.stringify(message))
   }
 
+  function sendHostAction(action: string, actionGame?: GameId) {
+    const socket = socketRef.current
+    if (!socket || socket.readyState !== WebSocket.OPEN) return
+    const message: ClientMessage = {
+      v: PROTOCOL_VERSION,
+      type: 'HOST_ACTION',
+      hostAction: { action, game: actionGame },
+    }
+    socket.send(JSON.stringify(message))
+  }
+
   function submitGuess() {
     const socket = socketRef.current
     const value = Number(guessValue)
@@ -449,9 +529,76 @@ export default function App() {
     })
   }
 
+  function askRevealRound() {
+    const missing = players.length - guessedSeatIds.length
+    if (missing > 0) {
+      setConfirm({
+        title: 'Reveal now?',
+        message: `${missing} ${missing === 1 ? 'player has' : 'players have'} not guessed yet. They cannot guess after the reveal.`,
+        confirmLabel: 'Reveal',
+        onConfirm: () => {
+          setConfirm(null)
+          sendHostAction('REVEAL_ROUND')
+        },
+      })
+    } else {
+      sendHostAction('REVEAL_ROUND')
+    }
+  }
+
+  function askSelectGame(nextGame: GameId) {
+    const nextName = nextGame === 'SECRET_NUMBER' ? 'Secret Number' : 'Love Letter'
+    if (game === 'LOVE_LETTER' && loveLetter?.phase === 'MATCH_OVER') {
+      setConfirm({
+        title: `Switch to ${nextName}?`,
+        message: 'Switching clears the finished Love Letter match, including tokens and the winner.',
+        confirmLabel: 'Switch',
+        onConfirm: () => {
+          setConfirm(null)
+          sendHostAction('SELECT_GAME', nextGame)
+        },
+      })
+    } else {
+      sendHostAction('SELECT_GAME', nextGame)
+    }
+  }
+
+  function askNewLoveLetterMatch() {
+    setConfirm({
+      title: 'Start a new match?',
+      message: 'This clears the current Love Letter match, including tokens and the winner.',
+      confirmLabel: 'New match',
+      onConfirm: () => {
+        setConfirm(null)
+        sendHostAction('NEW_LL_MATCH')
+      },
+    })
+  }
+
   const kickDisabled =
     (game === 'SECRET_NUMBER' && roundState === 'GUESSING') ||
     (game === 'LOVE_LETTER' && loveLetter?.phase === 'PLAYING')
+
+  const llPhase = loveLetter?.phase ?? 'LOBBY'
+  const inLobby = game === 'SECRET_NUMBER' ? roundState === 'LOBBY' : llPhase === 'LOBBY'
+
+  const hostControls: HostControls | null =
+    youAreHost && status === 'joined'
+      ? {
+          game,
+          roundState,
+          loveLetter,
+          playerCount: players.length,
+          guessedCount: guessedSeatIds.length,
+          onSelectGame: askSelectGame,
+          onStartRound: () => sendHostAction('START_ROUND'),
+          onReveal: askRevealRound,
+          onNewRound: () => sendHostAction('NEW_ROUND'),
+          onStartMatch: () => sendHostAction('START_LL_MATCH'),
+          onNextRound: () => sendHostAction('NEXT_LL_ROUND'),
+          onNewMatch: askNewLoveLetterMatch,
+        }
+      : null
 
   useEffect(() => {
     const savedName = loadSavedName()
@@ -498,18 +645,23 @@ export default function App() {
   return (
     <main className="shell">
       <header className="head">
-        <div className="row">
+        <div className="row head-row">
           <span className="eyebrow">Roundtable · local party</span>
-          {status !== 'idle' ? (
-            <div className="head-actions">
+          <div className="head-actions">
+            {status !== 'idle' ? (
               <button type="button" className="icon-btn" onClick={() => setDrawer('players')}>
-                Players
+                {youAreHost ? 'Host' : 'Players'}
               </button>
+            ) : null}
+            {status !== 'idle' ? (
               <button type="button" className="icon-btn" onClick={() => setDrawer('info')}>
                 Rules
               </button>
-            </div>
-          ) : null}
+            ) : null}
+            <button type="button" className="icon-btn" onClick={() => setDrawer('theme')}>
+              Theme
+            </button>
+          </div>
         </div>
         <h1>Join the table.</h1>
       </header>
@@ -554,16 +706,21 @@ export default function App() {
               You are in as {myName ?? 'guest'}.
               {youAreHost ? ' You are the host.' : ''}
             </p>
+            {youAreHost && inLobby ? <JoinQrCard roomId={roomId} /> : null}
             {game === 'LOVE_LETTER' && loveLetter ? (
               <LoveLetterGame view={loveLetter} seatId={seatId} players={players} onPlay={playLoveLetter} />
             ) : (
               <section className="game">
                 <h3>Secret Number</h3>
                 {roundState === 'LOBBY' ? (
-                  <p className="small">Waiting for the host to start a round.</p>
+                  <p className="small">
+                    {youAreHost
+                      ? 'Open the Host panel to start a round.'
+                      : 'Waiting for the host to start a round.'}
+                  </p>
                 ) : null}
                 {roundState === 'GUESSING' ? (
-                  <div>
+                  <div className="stack">
                     <p className="small">
                       Guess a number from 1 to 100. {guessedSeatIds.length} of {players.length} guessed.
                     </p>
@@ -587,7 +744,7 @@ export default function App() {
                   </div>
                 ) : null}
                 {roundState === 'REVEALED' ? (
-                  <div>
+                  <div className="stack">
                     <p className="ok">Target: {target}</p>
                     <ul className="players">
                       {guesses.map((guess) => (
@@ -604,9 +761,6 @@ export default function App() {
                 ) : null}
               </section>
             )}
-            <button type="button" className="primary" onClick={askChangeName}>
-              Use a different name
-            </button>
           </div>
         ) : null}
 
@@ -616,16 +770,14 @@ export default function App() {
               Connection lost. Reconnecting automatically (try {attempt})…
             </p>
             <div className="row">
-              <button type="button" className="primary" onClick={reconnectNow}>
+              <button type="button" className="primary grow-btn" onClick={reconnectNow}>
                 Reconnect now
               </button>
-              <button type="button" className="primary" onClick={stopReconnecting}>
+              <button type="button" className="secondary grow-btn" onClick={stopReconnecting}>
                 Stop
               </button>
             </div>
-            <button type="button" className="primary" onClick={askChangeName}>
-              Use a different name
-            </button>
+            <p className="small">Use the Players panel to change your name.</p>
           </div>
         ) : null}
 
@@ -645,16 +797,23 @@ export default function App() {
           players={players}
           seatId={seatId}
           canAct={status === 'joined'}
-          youAreHost={youAreHost && status === 'joined'}
+          canChangeName={status === 'joined' || status === 'reconnecting'}
+          youAreHost={youAreHost}
           kickDisabled={kickDisabled}
           kickDisabledReason="You cannot kick a player during a round."
+          host={hostControls}
           onKick={askKick}
+          onChangeName={askChangeName}
           onLeave={askLeave}
           onClose={() => setDrawer(null)}
         />
       ) : null}
 
       {drawer === 'info' ? <InfoDrawer game={game} onClose={() => setDrawer(null)} /> : null}
+
+      {drawer === 'theme' ? (
+        <ThemeDrawer theme={theme} onChange={setTheme} onClose={() => setDrawer(null)} />
+      ) : null}
 
       {confirm ? <ConfirmDialog request={confirm} onCancel={() => setConfirm(null)} /> : null}
     </main>

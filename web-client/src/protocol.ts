@@ -1,11 +1,12 @@
 export const PROTOCOL_VERSION = 1
 export const MAX_SEATS = 20
+export const LL_MAX_PLAYERS = 4
 
 export type GameId = 'SECRET_NUMBER' | 'LOVE_LETTER'
 
 export interface ClientMessage {
   v: number
-  type: 'JOIN' | 'LEAVE' | 'HEARTBEAT' | 'GUESS' | 'LL_PLAY' | 'KICK'
+  type: 'JOIN' | 'LEAVE' | 'HEARTBEAT' | 'GUESS' | 'LL_PLAY' | 'KICK' | 'HOST_ACTION'
   requestId?: string
   join?: {
     name: string
@@ -23,6 +24,10 @@ export interface ClientMessage {
     cardValue: number
     targetSeatId?: string
     guess?: number
+  }
+  hostAction?: {
+    action: string
+    game?: GameId
   }
 }
 

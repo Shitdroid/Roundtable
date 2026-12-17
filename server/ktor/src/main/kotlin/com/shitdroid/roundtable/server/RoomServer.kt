@@ -81,6 +81,24 @@ fun Application.roundtableModule(
             }
         }
 
+        // QR code for the guest join link, built from the address the host browser used.
+        get("/qr/{roomId}") {
+            val requested = call.parameters["roomId"]
+            if (requested.isNullOrBlank() || !requested.equals(config.roomId, ignoreCase = true)) {
+                call.respond(HttpStatusCode.NotFound)
+                return@get
+            }
+            val host = call.request.headers[HttpHeaders.Host]?.trim().orEmpty()
+            if (host.isEmpty() || !host.all { it.isLetterOrDigit() || it in ".-:[]" }) {
+                call.respond(HttpStatusCode.BadRequest)
+                return@get
+            }
+            val png = qrPngBytes("http://$host/r/${config.roomId}")
+            call.response.header(HttpHeaders.CacheControl, "no-store")
+            call.response.header("X-Content-Type-Options", "nosniff")
+            call.respondBytes(png, ContentType.Image.PNG, HttpStatusCode.OK)
+        }
+
         get("/assets/{path...}") {
             val path = call.parameters.getAll("path")?.joinToString("/").orEmpty()
             if (!isSafeAssetPath(path)) {

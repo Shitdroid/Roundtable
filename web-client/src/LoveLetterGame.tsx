@@ -193,7 +193,6 @@ export default function LoveLetterGame({ view, seatId, players, onPlay }: Props)
                       onClick={() => chooseCard(value)}
                       disabled={disabled}
                     >
-                      <span className="card-value">{value}</span>
                       <span className="card-name">{cardName(value)}</span>
                     </button>
                   )

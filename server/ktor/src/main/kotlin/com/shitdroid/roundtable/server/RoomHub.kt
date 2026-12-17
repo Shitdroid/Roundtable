@@ -6,6 +6,7 @@ import com.shitdroid.roundtable.protocol.GAME_LOVE_LETTER
 import com.shitdroid.roundtable.protocol.GAME_SECRET_NUMBER
 import com.shitdroid.roundtable.protocol.GuessPayload
 import com.shitdroid.roundtable.protocol.GuessView
+import com.shitdroid.roundtable.protocol.HostAction
 import com.shitdroid.roundtable.protocol.JoinedPayload
 import com.shitdroid.roundtable.protocol.MAX_NAME_LENGTH
 import com.shitdroid.roundtable.protocol.MAX_SEATS
@@ -380,6 +381,37 @@ class RoomHub(
                         val kickError = kickSeat(targetId, byHostSeatId = id)
                         if (kickError != null) {
                             sendError(session, message.requestId, "CANNOT_KICK", kickError)
+                        }
+                    }
+
+                    MessageType.HOST_ACTION -> {
+                        val id = seatId ?: continue
+                        val isHost = mutex.withLock { seats[id]?.isHost == true }
+                        if (!isHost) {
+                            sendError(session, message.requestId, "CANNOT_HOST_ACTION", "Only the host can do that.")
+                            continue
+                        }
+                        val payload = message.hostAction
+                        if (payload == null) {
+                            sendError(session, message.requestId, "BAD_ACTION", "No host action was given.")
+                            continue
+                        }
+                        when (payload.action) {
+                            HostAction.SELECT_GAME -> {
+                                val nextGame = payload.game
+                                if (nextGame != GAME_SECRET_NUMBER && nextGame != GAME_LOVE_LETTER) {
+                                    sendError(session, message.requestId, "BAD_ACTION", "Choose Secret Number or Love Letter.")
+                                } else {
+                                    selectGame(nextGame)
+                                }
+                            }
+                            HostAction.START_ROUND -> startRound()
+                            HostAction.REVEAL_ROUND -> revealRound()
+                            HostAction.NEW_ROUND -> newRound()
+                            HostAction.START_LL_MATCH -> startLoveLetterMatch()
+                            HostAction.NEXT_LL_ROUND -> nextLoveLetterRound()
+                            HostAction.NEW_LL_MATCH -> newLoveLetterMatch()
+                            else -> sendError(session, message.requestId, "BAD_ACTION", "Unknown host action.")
                         }
                     }
 
