@@ -53,16 +53,14 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
-import com.shitdroid.roundtable.protocol.GAME_LOVE_LETTER
-import com.shitdroid.roundtable.protocol.GAME_SECRET_NUMBER
-import com.shitdroid.roundtable.protocol.LL_MAX_PLAYERS
-import com.shitdroid.roundtable.protocol.MAX_SEATS
+import com.shitdroid.roundtable.protocol.GameCatalog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -72,6 +70,7 @@ private val Green = Color(0xFF225B49)
 private val Lime = Color(0xFFD8F58B)
 private val Mint = Color(0xFFDFEECB)
 private val Muted = Color(0xFF62716A)
+private val DangerInk = Color(0xFF9B2C1F)
 
 private val RoundtableColors = lightColorScheme(
     primary = Green,
@@ -108,7 +107,7 @@ class MainActivity : ComponentActivity() {
         handleIntent(intent)
         setContent {
             MaterialTheme(colorScheme = RoundtableColors) {
-                HostScreen()
+                ConnectorScreen()
             }
         }
     }
@@ -132,7 +131,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun HostScreen() {
+private fun ConnectorScreen() {
     val context = LocalContext.current
     val state by HostSession.state.collectAsState()
     var permissionDenied by remember { mutableStateOf(false) }
@@ -142,7 +141,7 @@ private fun HostScreen() {
     fun askStopHosting() {
         pendingConfirm = ConfirmRequest(
             title = "Stop hosting?",
-            message = "The room closes and every guest is disconnected. This cannot be undone.",
+            message = "All rooms close and every guest is disconnected. This cannot be undone.",
             confirmLabel = "Stop hosting",
             onConfirm = { HostSession.stop(context) },
         )
@@ -184,14 +183,24 @@ private fun HostScreen() {
             .padding(horizontal = 22.dp, vertical = 18.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Image(
+                painter = painterResource(R.drawable.ic_roundtable_mark),
+                contentDescription = null,
+                modifier = Modifier.size(36.dp),
+            )
+            Text(
+                text = "roundtable.",
+                fontSize = 30.sp,
+                fontWeight = FontWeight.Black,
+                color = Ink,
+            )
+        }
         Text(
-            text = "roundtable.",
-            fontSize = 30.sp,
-            fontWeight = FontWeight.Black,
-            color = Ink,
-        )
-        Text(
-            text = "OFFLINE PARTY GAMES · NETWORK SPIKE",
+            text = "CONNECTOR · LOCAL PARTY GAMES",
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
             letterSpacing = 1.2.sp,
@@ -206,9 +215,17 @@ private fun HostScreen() {
 
             is HostUiState.Hosting -> HostingContent(
                 state = current,
+                onNewRoom = { HostSession.createRoom() },
+                onCloseRoom = { room ->
+                    pendingConfirm = ConfirmRequest(
+                        title = "Close room ${room.roomId}?",
+                        message = "Everyone in this room is disconnected. Its players, game and scores are removed. This cannot be undone.",
+                        confirmLabel = "Close room",
+                        onConfirm = { HostSession.closeRoom(room.roomId) },
+                    )
+                },
                 onStop = { askStopHosting() },
                 onRefresh = { HostSession.refreshAddresses() },
-                onAskConfirm = { pendingConfirm = it },
             )
 
             is HostUiState.Failed -> FailedContent(
@@ -251,7 +268,7 @@ private fun IdleContent(permissionDenied: Boolean, onHostClick: () -> Unit) {
         color = Ink,
     )
     Text(
-        text = "Host a room on this phone. Guests join with their own phone on the same Wi-Fi. No internet and no account needed.",
+        text = "Run one or more game rooms on this phone. Guests join from their own phone browser on the same Wi-Fi. No internet and no account needed.",
         fontSize = 15.sp,
         color = Muted,
     )
@@ -260,29 +277,26 @@ private fun IdleContent(permissionDenied: Boolean, onHostClick: () -> Unit) {
         modifier = Modifier.fillMaxWidth().height(52.dp),
         colors = ButtonDefaults.buttonColors(containerColor = Green, contentColor = Color.White),
     ) {
-        Text("Host a room", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        Text("Start hosting", fontSize = 16.sp, fontWeight = FontWeight.Bold)
     }
     if (permissionDenied) {
         NoticeCard("Local network permission is needed. Allow it in Settings, then try again.")
     }
     NoticeCard(
-        "The host runs in the background with a wake lock. " +
-            "The host can also play by opening the room link in a browser. " +
-            "Secrets stay hidden on this phone until the reveal.",
+        "This phone is only the connector. Game controls are in each room's browser page. " +
+            "The first player who joins a room is its host. The host phone never sees secret cards, roles or targets.",
     )
 }
 
 @Composable
 private fun HostingContent(
     state: HostUiState.Hosting,
+    onNewRoom: () -> Unit,
+    onCloseRoom: (HostRoom) -> Unit,
     onStop: () -> Unit,
     onRefresh: () -> Unit,
-    onAskConfirm: (ConfirmRequest) -> Unit,
 ) {
-    val context = LocalContext.current
-    val primaryLink = state.addresses.firstOrNull()?.let { guestLink(it, state.port) }
-    val activeRound = (state.game == GAME_SECRET_NUMBER && state.roundState == "GUESSING") ||
-        (state.game == GAME_LOVE_LETTER && state.llPhase == "PLAYING")
+    val primaryAddress = state.addresses.firstOrNull()
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -293,387 +307,198 @@ private fun HostingContent(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = "ROOM CODE",
+                text = "CONNECTOR",
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 1.3.sp,
                 color = Lime,
             )
             Text(
-                text = state.roomId,
-                fontSize = 38.sp,
+                text = "${state.rooms.size} open ${if (state.rooms.size == 1) "room" else "rooms"}",
+                fontSize = 28.sp,
                 fontWeight = FontWeight.Black,
-                letterSpacing = 5.sp,
                 color = Color.White,
             )
             Text(
-                                 text = "Server running on port ${state.port}. Guests connect to this phone on the same Wi-Fi.",
+                text = "Server running on port ${state.port}. Each room has its own code, link and host.",
                 fontSize = 13.sp,
                 color = Color(0xFFE1F1E3),
             )
         }
     }
 
-    if (primaryLink == null) {
-        NoticeCard("No address found. Connect to Wi-Fi, then refresh.")
-    } else {
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = Color.White),
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(18.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                QrCode(primaryLink)
-                Text("Scan to join", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Ink)
-            }
-        }
-        Text("Guest link", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Ink)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            SelectionContainer(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = primaryLink,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Green,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color.White)
-                        .padding(14.dp),
-                )
-            }
-            OutlinedButton(
-                onClick = { shareGuestLink(context, primaryLink, state.roomId) },
-                modifier = Modifier.height(52.dp),
-            ) {
-                Text("Share")
-            }
-        }
-        Button(
-            onClick = { openGuestLink(context, hostGuestLink(primaryLink, state.roomId, state.hostKey)) },
-            modifier = Modifier.fillMaxWidth().height(52.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = Green, contentColor = Color.White),
-        ) {
-            Text("Play on this phone", fontSize = 16.sp, fontWeight = FontWeight.Bold)
-        }
-        if (state.addresses.size > 1) {
-            Text(
-                text = "If the QR code does not open, try another address:",
-                fontSize = 13.sp,
-                color = Muted,
-            )
-            state.addresses.drop(1).forEach { address ->
-                val link = guestLink(address, state.port)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    SelectionContainer(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = link,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Green,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(Color.White)
-                                .padding(12.dp),
-                        )
-                    }
-                    OutlinedButton(onClick = { shareGuestLink(context, link, state.roomId) }) {
-                        Text("Share")
-                    }
-                }
-            }
-        }
-    }
-    Text(
-        text = "Guests: scan the QR code or open the link on the same Wi-Fi. Some routers block device-to-device traffic; a hotspot is a fallback.",
-        fontSize = 13.sp,
-        color = Muted,
-    )
-
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        Button(
+            onClick = onNewRoom,
+            modifier = Modifier.weight(1f).height(50.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Green, contentColor = Color.White),
+        ) {
+            Text("New room", fontWeight = FontWeight.Bold)
+        }
         OutlinedButton(
             onClick = onRefresh,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).height(50.dp),
         ) {
             Text("Refresh link")
         }
-        OutlinedButton(
-            onClick = onStop,
-            modifier = Modifier.weight(1f),
-        ) {
-            Text("Stop hosting")
+    }
+
+    if (primaryAddress == null) {
+        NoticeCard("No address found. Connect to Wi-Fi, then tap Refresh link.")
+    }
+
+    if (state.rooms.isEmpty()) {
+        NoticeCard("No rooms are open. Tap New room to create one for your next group.")
+    } else {
+        state.rooms.forEach { room ->
+            RoomCard(
+                room = room,
+                address = primaryAddress,
+                port = state.port,
+                onClose = { onCloseRoom(room) },
+            )
         }
     }
 
+    NoticeCard(
+        "To play in one room, tap Play here on that room. It opens the room with a private host key so you become its host. " +
+            "In every other room, the first player who joins is the host. Use Play here in only one room.",
+    )
+
+    OutlinedButton(
+        onClick = onStop,
+        modifier = Modifier.fillMaxWidth().height(50.dp),
+    ) {
+        Text("Stop hosting", color = DangerInk, fontWeight = FontWeight.Bold)
+    }
     Spacer(Modifier.height(2.dp))
     Text(
-        text = "Players (${state.players.size} / $MAX_SEATS)",
-        fontSize = 17.sp,
-        fontWeight = FontWeight.Bold,
-        color = Ink,
+        text = "Guests scan the QR code or open the link on the same Wi-Fi. Some routers block device-to-device traffic; a hotspot is a fallback.",
+        fontSize = 13.sp,
+        color = Muted,
     )
-    if (state.players.isEmpty()) {
-        NoticeCard("Waiting for players to join. The room stays open until you stop hosting.")
-    } else {
-        state.players.forEachIndexed { index, player ->
+}
+
+@Composable
+private fun RoomCard(
+    room: HostRoom,
+    address: String?,
+    port: Int,
+    onClose: () -> Unit,
+) {
+    val context = LocalContext.current
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color.White)
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(
-                    text = player.name.take(1).uppercase(),
-                    fontWeight = FontWeight.Black,
-                    color = Green,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .background(Mint)
-                        .padding(horizontal = 11.dp, vertical = 6.dp),
-                )
-                Text(
-                    text = player.name,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Ink,
-                    modifier = Modifier.weight(1f),
-                )
-                OutlinedButton(
-                    onClick = {
-                        onAskConfirm(
-                            ConfirmRequest(
-                                title = "Remove ${player.name}?",
-                                message = "Their seat and progress in this room are removed. They can join again with the room link.",
-                                confirmLabel = "Kick",
-                                onConfirm = { HostSession.kickPlayer(player.seatId) },
-                            ),
-                        )
-                    },
-                    enabled = !activeRound,
-                ) {
-                    Text("Kick")
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "ROOM CODE",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.3.sp,
+                        color = Green,
+                    )
+                    Text(
+                        text = room.roomId,
+                        fontSize = 34.sp,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = 4.sp,
+                        color = Ink,
+                    )
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = gameLabel(room.game),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Green,
+                    )
+                    Text(
+                        text = room.phaseLabel,
+                        fontSize = 13.sp,
+                        color = Muted,
+                    )
                 }
             }
-        }
-        if (activeRound) {
-            Text(
-                text = "You cannot kick a player during a round.",
-                fontSize = 13.sp,
-                color = Muted,
-            )
-        }
-    }
 
-    Spacer(Modifier.height(8.dp))
-    val canSwitchGame = state.roundState == "LOBBY" &&
-        (state.llPhase == "LOBBY" || state.llPhase == "MATCH_OVER")
-    if (canSwitchGame) {
-        Text("Game", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Ink)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            OutlinedButton(
-                onClick = {
-                    if (state.llPhase == "MATCH_OVER") {
-                        onAskConfirm(
-                            ConfirmRequest(
-                                title = "Switch to Secret Number?",
-                                message = "Switching clears the finished Love Letter match, including tokens and the winner.",
-                                confirmLabel = "Switch",
-                                onConfirm = { HostSession.selectGame(GAME_SECRET_NUMBER) },
-                            ),
-                        )
-                    } else {
-                        HostSession.selectGame(GAME_SECRET_NUMBER)
-                    }
-                },
-                modifier = Modifier.weight(1f),
-                enabled = state.game != GAME_SECRET_NUMBER,
-            ) {
-                Text("Secret Number")
-            }
-            OutlinedButton(
-                onClick = {
-                    if (state.llPhase == "MATCH_OVER") {
-                        onAskConfirm(
-                            ConfirmRequest(
-                                title = "Switch to Love Letter?",
-                                message = "Switching clears the finished Love Letter match, including tokens and the winner.",
-                                confirmLabel = "Switch",
-                                onConfirm = { HostSession.selectGame(GAME_LOVE_LETTER) },
-                            ),
-                        )
-                    } else {
-                        HostSession.selectGame(GAME_LOVE_LETTER)
-                    }
-                },
-                modifier = Modifier.weight(1f),
-                enabled = state.game != GAME_LOVE_LETTER,
-            ) {
-                Text("Love Letter")
-            }
-        }
-    }
-
-    if (state.game == GAME_SECRET_NUMBER) {
-        Text("Secret Number", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Ink)
-        Text(
-            text = "Round: ${state.roundState}. Target: ${state.target ?: "hidden"}. Guessed: ${state.guessedCount}.",
-            fontSize = 13.sp,
-            color = Muted,
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            OutlinedButton(
-                onClick = { HostSession.startRound() },
-                modifier = Modifier.weight(1f),
-                enabled = state.roundState == "LOBBY",
-            ) {
-                Text("Start round")
-            }
-            OutlinedButton(
-                onClick = {
-                    val missing = state.players.size - state.guessedCount
-                    if (missing > 0) {
-                        onAskConfirm(
-                            ConfirmRequest(
-                                title = "Reveal now?",
-                                message = "$missing ${if (missing == 1) "player has" else "players have"} not guessed yet. They cannot guess after the reveal.",
-                                confirmLabel = "Reveal",
-                                onConfirm = { HostSession.revealRound() },
-                            ),
-                        )
-                    } else {
-                        HostSession.revealRound()
-                    }
-                },
-                modifier = Modifier.weight(1f),
-                enabled = state.roundState == "GUESSING",
-            ) {
-                Text("Reveal")
-            }
-            OutlinedButton(
-                onClick = { HostSession.newRound() },
-                modifier = Modifier.weight(1f),
-                enabled = state.roundState == "REVEALED",
-            ) {
-                Text("New round")
-            }
-        }
-        if (state.roundState == "REVEALED") {
-            state.guesses.forEach { guess ->
-                Text(
-                    text = "${guess.name}: ${guess.value}" +
-                        if (guess.seatId == state.winnerSeatId) " (closest)" else "",
-                    fontSize = 14.sp,
-                    color = Ink,
-                )
-            }
-        }
-    } else {
-        Text("Love Letter", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Ink)
-        val phaseText = when (state.llPhase) {
-            "PLAYING" -> "Round ${state.llRoundNumber} in play"
-            "ROUND_OVER" -> "Round ${state.llRoundNumber} over"
-            "MATCH_OVER" -> "Match over"
-            else -> "Lobby"
-        }
-        Text(
-            text = "$phaseText. First to ${state.llTokenTarget} tokens wins. 2 to $LL_MAX_PLAYERS players take part; extra guests watch.",
-            fontSize = 13.sp,
-            color = Muted,
-        )
-        state.llActivePlayers.forEach { player ->
             Text(
-                text = "${player.name}: ${state.llTokens[player.seatId] ?: 0} / ${state.llTokenTarget} tokens",
+                text = room.hostName?.let { "Host: $it" }
+                    ?: "No host yet. The first player to join is the host.",
                 fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
                 color = Ink,
             )
-        }
-        val roundWinnerNames = state.llActivePlayers
-            .filter { it.seatId in state.llRoundWinnerSeatIds }
-            .map { it.name }
-        if (state.llPhase == "ROUND_OVER" && roundWinnerNames.isNotEmpty()) {
             Text(
-                text = "Round winner: ${roundWinnerNames.joinToString(", ")}",
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-                color = Green,
-            )
-        }
-        if (state.llPhase == "MATCH_OVER") {
-            val matchWinner = state.llActivePlayers
-                .firstOrNull { it.seatId == state.llMatchWinnerSeatId }?.name ?: "Winner"
-            Text(
-                text = "Match winner: $matchWinner",
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-                color = Green,
-            )
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            OutlinedButton(
-                onClick = { HostSession.startLoveLetterMatch() },
-                modifier = Modifier.weight(1f),
-                enabled = state.llPhase == "LOBBY" && state.players.size >= 2,
-            ) {
-                Text("Start match")
-            }
-            OutlinedButton(
-                onClick = { HostSession.nextLoveLetterRound() },
-                modifier = Modifier.weight(1f),
-                enabled = state.llPhase == "ROUND_OVER",
-            ) {
-                Text("Next round")
-            }
-            OutlinedButton(
-                onClick = {
-                    onAskConfirm(
-                        ConfirmRequest(
-                            title = "Start a new match?",
-                            message = "This clears the current Love Letter match, including tokens and the winner.",
-                            confirmLabel = "New match",
-                            onConfirm = { HostSession.newLoveLetterMatch() },
-                        ),
-                    )
-                },
-                modifier = Modifier.weight(1f),
-                enabled = state.llPhase == "ROUND_OVER" || state.llPhase == "MATCH_OVER",
-            ) {
-                Text("New match")
-            }
-        }
-        if (state.llPhase == "LOBBY") {
-            Text(
-                text = if (state.players.size < 2) {
-                    "At least 2 players must be connected to start."
-                } else {
-                    "The first ${minOf(state.players.size, LL_MAX_PLAYERS)} connected players play. The rest watch."
-                },
+                text = "Players (${room.players.size}): " +
+                    if (room.players.isEmpty()) "none yet" else room.players.joinToString(", ") { it.name },
                 fontSize = 13.sp,
                 color = Muted,
             )
+
+            if (address == null) {
+                NoticeCard("No Wi-Fi address found. Connect to Wi-Fi, then tap Refresh link.")
+            } else {
+                val link = guestLink(address, port, room.roomId)
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    QrCode(
+                        text = link,
+                        description = "QR code to join room ${room.roomId}",
+                    )
+                }
+                SelectionContainer {
+                    Text(
+                        text = link,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Green,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Paper)
+                            .padding(12.dp),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { shareGuestLink(context, link, room.roomId) },
+                        modifier = Modifier.weight(1f).height(48.dp),
+                    ) {
+                        Text("Share")
+                    }
+                    Button(
+                        onClick = { openGuestLink(context, hostGuestLink(link, room.hostKey)) },
+                        modifier = Modifier.weight(1f).height(48.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Green, contentColor = Color.White),
+                    ) {
+                        Text("Play here", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            OutlinedButton(
+                onClick = onClose,
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+            ) {
+                Text("Close room", color = DangerInk)
+            }
         }
     }
 }
@@ -691,13 +516,14 @@ private fun FailedContent(message: String, onRetry: () -> Unit) {
     }
 }
 
-private fun guestLink(address: String, port: Int): String = "http://$address:$port/"
+private fun gameLabel(game: String): String = GameCatalog.nameOf(game)
+
+private fun guestLink(address: String, port: Int, roomId: String): String = "http://$address:$port/r/$roomId"
 
 /** Same room link, with the host-only key in the URL fragment. Do not share this link. */
-private fun hostGuestLink(link: String, roomId: String, hostKey: String): String {
+private fun hostGuestLink(link: String, hostKey: String): String {
     if (hostKey.isBlank()) return link
-    val base = if (link.endsWith("/")) link else "$link/"
-    return "${base}r/$roomId#host=$hostKey"
+    return "$link#host=$hostKey"
 }
 
 private fun shareGuestLink(context: Context, link: String, roomId: String) {
@@ -706,7 +532,7 @@ private fun shareGuestLink(context: Context, link: String, roomId: String) {
         putExtra(Intent.EXTRA_SUBJECT, "Join Roundtable room $roomId")
         putExtra(Intent.EXTRA_TEXT, "Join Roundtable room $roomId: $link")
     }
-    context.startActivity(Intent.createChooser(intent, "Share guest link"))
+    context.startActivity(Intent.createChooser(intent, "Share room link"))
 }
 
 private fun openGuestLink(context: Context, link: String) {
@@ -716,17 +542,17 @@ private fun openGuestLink(context: Context, link: String) {
 }
 
 @Composable
-private fun QrCode(link: String) {
-    val image by produceState<ImageBitmap?>(initialValue = null, link) {
+private fun QrCode(text: String, description: String) {
+    val image by produceState<ImageBitmap?>(initialValue = null, text) {
         value = withContext(Dispatchers.Default) {
-            generateQrBitmap(link, 640).asImageBitmap()
+            generateQrBitmap(text, 640).asImageBitmap()
         }
     }
     image?.let { bitmap ->
         Image(
             bitmap = bitmap,
-            contentDescription = "QR code to join the room",
-            modifier = Modifier.size(220.dp),
+            contentDescription = description,
+            modifier = Modifier.size(180.dp),
             contentScale = ContentScale.Fit,
         )
     }

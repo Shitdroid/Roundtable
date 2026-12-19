@@ -3,10 +3,13 @@ package com.shitdroid.roundtable.server
 import com.shitdroid.roundtable.protocol.ClientMessage
 import com.shitdroid.roundtable.protocol.GAME_LOVE_LETTER
 import com.shitdroid.roundtable.protocol.GAME_SECRET_NUMBER
+import com.shitdroid.roundtable.protocol.GAME_WEREWOLF
+import com.shitdroid.roundtable.protocol.GuessPayload
 import com.shitdroid.roundtable.protocol.HostAction
 import com.shitdroid.roundtable.protocol.HostActionPayload
 import com.shitdroid.roundtable.protocol.JoinPayload
 import com.shitdroid.roundtable.protocol.MessageType
+import com.shitdroid.roundtable.protocol.RenamePayload
 import com.shitdroid.roundtable.protocol.PROTOCOL_VERSION
 import com.shitdroid.roundtable.protocol.ServerMessage
 import com.shitdroid.roundtable.protocol.ViewPayload
@@ -43,6 +46,8 @@ class RoomServerTest {
         when (path) {
             "index.html" -> "<!doctype html><title>Roundtable guest</title>".toByteArray()
             "assets/app-123.js" -> "console.log('roundtable')".toByteArray()
+            "favicon.svg" -> "<svg xmlns=\"http://www.w3.org/2000/svg\"/>".toByteArray()
+            "manifest.webmanifest" -> "{\"name\":\"Roundtable\"}".toByteArray()
             else -> null
         }
     }
@@ -75,6 +80,19 @@ class RoomServerTest {
 
         val missing = client.get("/assets/missing.js")
         assertEquals(HttpStatusCode.NotFound, missing.status)
+
+        val icon = client.get("/favicon.svg")
+        assertEquals(HttpStatusCode.OK, icon.status)
+        assertEquals(ContentType.parse("image/svg+xml"), icon.contentType()?.withoutParameters())
+        assertTrue(icon.bodyAsText().contains("svg"))
+
+        val manifest = client.get("/manifest.webmanifest")
+        assertEquals(HttpStatusCode.OK, manifest.status)
+        assertEquals(ContentType.parse("application/manifest+json"), manifest.contentType()?.withoutParameters())
+        assertTrue(manifest.bodyAsText().contains("Roundtable"))
+
+        val missingRootAsset = client.get("/missing.png")
+        assertEquals(HttpStatusCode.NotFound, missingRootAsset.status)
 
         val wrongRoom = client.get("/r/ZZZZ")
         assertEquals(HttpStatusCode.NotFound, wrongRoom.status)
@@ -432,6 +450,237 @@ class RoomServerTest {
     }
 
     @Test
+    fun multipleRoomsShareOneServerAndEachFirstPlayerIsHost() = testApplication {
+        val hubA = RoomHub("R7K4")
+        val hubB = RoomHub("B2C3")
+        application { roundtableModule(RoomRegistry(listOf(hubA, hubB)), assets) }
+        val wsClient = createClient { install(WebSockets) }
+
+        wsClient.webSocket("/ws/R7K4") {
+            val hostA = this
+            send(joinMessage("Maya", roomId = "R7K4", requestId = "a1"))
+            val joinedA = receiveServerMessage()
+            assertEquals("R7K4", joinedA.joined?.roomId)
+            assertTrue(hostA.awaitView { it.youAreHost && it.players.size == 1 }.youAreHost)
+
+            wsClient.webSocket("/ws/B2C3") {
+                val hostB = this
+                send(joinMessage("Ari", roomId = "B2C3", requestId = "b1"))
+                val viewB = awaitView { it.youAreHost && it.players.size == 1 }
+                assertEquals("B2C3", viewB.roomId)
+
+                // Each room's host controls only its own room.
+                hostB.send(hostActionMessage(HostAction.START_ROUND))
+                assertEquals("GUESSING", hostB.awaitView { it.roundState == "GUESSING" }.roundState)
+                hostA.send(hostActionMessage(HostAction.START_ROUND))
+                val startedA = hostA.awaitView { it.roundState == "GUESSING" }
+                assertEquals("R7K4", startedA.roomId)
+
+                // The second player in room A is not the host.
+                wsClient.webSocket("/ws/R7K4") {
+                    send(joinMessage("Bea", roomId = "R7K4", requestId = "a2"))
+                    val guestView = awaitView { it.players.size == 2 }
+                    assertTrue(!guestView.youAreHost)
+                    send(hostActionMessage(HostAction.NEW_ROUND))
+                    awaitError("CANNOT_HOST_ACTION")
+                }
+                hostA.awaitView { it.players.size == 1 }
+            }
+        }
+
+        val health = client.get("/health").bodyAsText()
+        assertTrue(health.contains("\"rooms\":2"), health)
+        assertEquals(HttpStatusCode.OK, client.get("/r/B2C3").status)
+        assertEquals(HttpStatusCode.NotFound, client.get("/r/ZZZZ").status)
+        assertEquals(
+            HttpStatusCode.OK,
+            client.get("/qr/B2C3") { header(HttpHeaders.Host, "192.168.1.5:8080") }.status,
+        )
+        val root = client.get("/")
+        assertEquals(HttpStatusCode.OK, root.status)
+        val list = root.bodyAsText()
+        assertTrue(list.contains("/r/R7K4") && list.contains("/r/B2C3"), list)
+    }
+
+    @Test
+    fun hostRoleMovesToTheNextPlayerWhenTheHostLeaves() = testApplication {
+        val hub = RoomHub(room.roomId)
+        application { roundtableModule(room, assets, hub = hub) }
+        val wsClient = createClient { install(WebSockets) }
+
+        wsClient.webSocket("/ws") {
+            val host = this
+            send(joinMessage("Maya", requestId = "h1"))
+            assertTrue(awaitView { it.youAreHost }.youAreHost)
+
+            wsClient.webSocket("/ws") {
+                val guest = this
+                send(joinMessage("Ari", requestId = "a1"))
+                assertTrue(!awaitView { it.players.size == 2 }.youAreHost)
+                host.awaitView { it.players.size == 2 }
+
+                host.send(
+                    Frame.Text(
+                        json.encodeToString(
+                            ClientMessage.serializer(),
+                            ClientMessage(type = MessageType.LEAVE),
+                        ),
+                    ),
+                )
+                val promoted = guest.awaitView { it.players.size == 1 && it.youAreHost }
+                assertTrue(promoted.youAreHost)
+            }
+        }
+    }
+
+    @Test
+    fun renameKeepsTheSeatAndUpdatesTheScoreboardName() = testApplication {
+        val hub = RoomHub(room.roomId)
+        application { roundtableModule(room, assets, hub = hub) }
+        val wsClient = createClient { install(WebSockets) }
+
+        wsClient.webSocket("/ws") {
+            val maya = this
+            send(joinMessage("Maya", requestId = "m1", playerId = "player-maya-1"))
+            val joined = receiveServerMessage()
+            val mayaSeat = assertNotNull(joined.joined?.seatId)
+            maya.awaitView { it.players.size == 1 }
+
+            wsClient.webSocket("/ws") {
+                send(joinMessage("Ari", requestId = "a1", playerId = "player-ari-1"))
+                awaitView { it.players.size == 2 }
+                maya.awaitView { it.players.size == 2 }
+
+                maya.send(renameMessage("Maya K"))
+                val mayaView = maya.awaitView { view -> view.players.any { it.name == "Maya K" } }
+                assertEquals(mayaSeat, mayaView.players.first { it.name == "Maya K" }.seatId)
+                assertEquals(mayaSeat, mayaView.players.first { it.name.startsWith("Maya") }.seatId)
+                assertTrue(mayaView.scoreboard.entries.any { it.name == "Maya K" && it.playerId == "player-maya-1" })
+                awaitView { view -> view.players.any { it.name == "Maya K" } }
+
+                maya.send(renameMessage("   "))
+                maya.awaitError("BAD_NAME")
+            }
+        }
+    }
+
+    @Test
+    fun secretNumberWinCountsOnScoreboardAndSurvivesRestore() = testApplication {
+        val hub = RoomHub(room.roomId)
+        application { roundtableModule(room, assets, hub = hub) }
+        val wsClient = createClient { install(WebSockets) }
+
+        wsClient.webSocket("/ws") {
+            val host = this
+            send(joinMessage("Host", requestId = "h1", hostKey = hub.hostKey, playerId = "host-player-1"))
+            assertNotNull(receiveServerMessage().joined?.seatId)
+            host.awaitView { it.youAreHost && it.players.size == 1 }
+
+            wsClient.webSocket("/ws") {
+                val guest = this
+                send(joinMessage("Ari", requestId = "a1", playerId = "guest-player-1"))
+                val guestJoined = receiveServerMessage()
+                assertEquals("guest-player-1", guestJoined.joined?.playerId)
+                val guestSeat = assertNotNull(guestJoined.joined?.seatId)
+                awaitView { it.players.size == 2 }
+                host.awaitView { it.players.size == 2 }
+
+                host.send(hostActionMessage(HostAction.START_ROUND))
+                awaitView { it.roundState == "GUESSING" }
+                host.awaitView { it.roundState == "GUESSING" }
+                send(guessMessage(50))
+                host.awaitView { guestSeat in it.guessedSeatIds }
+                host.send(hostActionMessage(HostAction.REVEAL_ROUND))
+                val revealed = awaitView { it.roundState == "REVEALED" }
+                val winner = assertNotNull(revealed.winnerSeatId)
+                val winnerPlayer = if (winner == guestSeat) "guest-player-1" else "host-player-1"
+                val entry = revealed.scoreboard.entries.first { it.playerId == winnerPlayer }
+                assertEquals(1, entry.wins[GAME_SECRET_NUMBER])
+                assertEquals(1, revealed.scoreboard.entries.sumOf { it.wins[GAME_SECRET_NUMBER] ?: 0 })
+
+                val snapshot = hub.snapshot()
+                assertEquals(1, snapshot.scoreboard.sumOf { it.wins[GAME_SECRET_NUMBER] ?: 0 })
+                val restored = RoomHub(room.roomId, snapshot = snapshot).snapshot()
+                assertEquals(1, restored.scoreboard.sumOf { it.wins[GAME_SECRET_NUMBER] ?: 0 })
+                val restoredEntry = restored.scoreboard.first { it.playerId == winnerPlayer }
+                assertEquals(1, restoredEntry.wins[GAME_SECRET_NUMBER])
+            }
+        }
+    }
+
+    @Test
+    fun werewolfMatchHidesRolesFromTheHostPhone() = testApplication {
+        val hub = RoomHub(room.roomId)
+        application { roundtableModule(room, assets, hub = hub) }
+        val wsClient = createClient { install(WebSockets) }
+
+        wsClient.webSocket("/ws") {
+            val host = this
+            send(joinMessage("Host", requestId = "h1", hostKey = hub.hostKey))
+            assertNotNull(receiveServerMessage().joined?.seatId)
+            host.awaitView { it.youAreHost }
+
+            wsClient.webSocket("/ws") {
+                val g1 = this
+                send(joinMessage("Ari", requestId = "a1"))
+                assertNotNull(receiveServerMessage().joined?.seatId)
+                g1.awaitView { it.players.size == 2 }
+
+                wsClient.webSocket("/ws") {
+                    val g2 = this
+                    send(joinMessage("Bea", requestId = "a2"))
+                    assertNotNull(receiveServerMessage().joined?.seatId)
+                    g2.awaitView { it.players.size == 3 }
+
+                    wsClient.webSocket("/ws") {
+                        val g3 = this
+                        send(joinMessage("Cal", requestId = "a3"))
+                        assertNotNull(receiveServerMessage().joined?.seatId)
+                        g3.awaitView { it.players.size == 4 }
+                        host.awaitView { it.players.size == 4 }
+
+                        host.send(hostActionMessage(HostAction.SELECT_GAME, GAME_WEREWOLF))
+                        assertEquals(GAME_WEREWOLF, host.awaitView { it.game == GAME_WEREWOLF }.game)
+                        g1.awaitView { it.game == GAME_WEREWOLF }
+                        g2.awaitView { it.game == GAME_WEREWOLF }
+                        g3.awaitView { it.game == GAME_WEREWOLF }
+
+                        host.send(hostActionMessage(HostAction.START_WW_MATCH))
+                        val hostView = host.awaitView { it.werewolf?.phase == "NIGHT" }
+                        val g1View = g1.awaitView { it.werewolf?.phase == "NIGHT" }
+                        val g2View = g2.awaitView { it.werewolf?.phase == "NIGHT" }
+                        val g3View = g3.awaitView { it.werewolf?.phase == "NIGHT" }
+                        assertNotNull(hostView.werewolf?.role)
+                        assertNotNull(g1View.werewolf?.role)
+                        assertNotNull(g2View.werewolf?.role)
+                        assertNotNull(g3View.werewolf?.role)
+                        // No final roles, votes or other players' cards during the match.
+                        assertTrue(g1View.werewolf?.finalRoles?.isEmpty() == true)
+                        assertTrue(g1View.werewolf?.votes?.isEmpty() == true)
+                        assertTrue(g2View.werewolf?.finalRoles?.isEmpty() == true)
+
+                        // The host phone's public game view contains no roles at all.
+                        val publicHost = hub.hostGame.value
+                        assertEquals("NIGHT", publicHost.wwPhase)
+                        assertEquals("Night", publicHost.phaseLabel)
+                        assertTrue(publicHost.inPlay)
+                        assertEquals(4, publicHost.wwActivePlayers.size)
+                        assertTrue(!publicHost.toString().contains("SEER"), publicHost.toString())
+                        assertTrue(!publicHost.toString().contains("ROBBER"), publicHost.toString())
+                        assertTrue(!publicHost.toString().contains("TROUBLEMAKER"), publicHost.toString())
+                        assertTrue(!publicHost.toString().contains("INSOMNIAC"), publicHost.toString())
+                        assertTrue(!publicHost.toString().contains("VILLAGER"), publicHost.toString())
+
+                        host.send(hostActionMessage(HostAction.NEW_WW_MATCH))
+                        host.awaitView { it.werewolf?.phase == "LOBBY" }
+                        g1.awaitView { it.werewolf?.phase == "LOBBY" }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun foreignBrowserOriginIsRejected() = testApplication {
         application { roundtableModule(room, assets) }
         val wsClient = createClient { install(WebSockets) }
@@ -456,14 +705,29 @@ class RoomServerTest {
         requestId: String = "j1",
         token: String? = null,
         hostKey: String? = null,
+        playerId: String? = null,
     ): Frame.Text = Frame.Text(
         json.encodeToString(
             ClientMessage.serializer(),
             ClientMessage(
                 type = MessageType.JOIN,
                 requestId = requestId,
-                join = JoinPayload(name = name, roomId = roomId, token = token, hostKey = hostKey),
+                join = JoinPayload(name = name, roomId = roomId, token = token, hostKey = hostKey, playerId = playerId),
             ),
+        ),
+    )
+
+    private fun guessMessage(value: Int): Frame.Text = Frame.Text(
+        json.encodeToString(
+            ClientMessage.serializer(),
+            ClientMessage(type = MessageType.GUESS, guess = GuessPayload(value)),
+        ),
+    )
+
+    private fun renameMessage(name: String): Frame.Text = Frame.Text(
+        json.encodeToString(
+            ClientMessage.serializer(),
+            ClientMessage(type = MessageType.RENAME, rename = RenamePayload(name)),
         ),
     )
 

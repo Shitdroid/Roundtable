@@ -1,6 +1,7 @@
 package com.shitdroid.roundtable.server
 
 import com.shitdroid.roundtable.protocol.LL_MAX_PLAYERS
+import com.shitdroid.roundtable.protocol.LlCardInfo
 import com.shitdroid.roundtable.protocol.LlDiscardView
 import com.shitdroid.roundtable.protocol.LlLastPlayView
 import com.shitdroid.roundtable.protocol.LlPeekView
@@ -28,16 +29,69 @@ object LlCard {
 
     val FULL_DECK: List<Int> = listOf(1, 1, 1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8)
 
-    fun name(value: Int): String = when (value) {
-        GUARD -> "Guard"
-        PRIEST -> "Priest"
-        BARON -> "Baron"
-        HANDMAID -> "Handmaid"
-        PRINCE -> "Prince"
-        KING -> "King"
-        COUNTESS -> "Countess"
-        PRINCESS -> "Princess"
-        else -> "Card $value"
+    /** Card names, rule text and targeting rules. The web client renders these. */
+    val catalog: List<LlCardInfo> = listOf(
+        LlCardInfo(
+            value = GUARD,
+            name = "Guard",
+            text = "Guess another player’s card, from 2 to 8. If you are right, they are out.",
+            needsTarget = true,
+            needsOpponent = true,
+            needsGuess = true,
+        ),
+        LlCardInfo(
+            value = PRIEST,
+            name = "Priest",
+            text = "Privately look at another player’s hand. Your note stays until the round ends.",
+            needsTarget = true,
+            needsOpponent = true,
+        ),
+        LlCardInfo(
+            value = BARON,
+            name = "Baron",
+            text = "Compare hands with another player. The lower card is out.",
+            needsTarget = true,
+            needsOpponent = true,
+        ),
+        LlCardInfo(
+            value = HANDMAID,
+            name = "Handmaid",
+            text = "You are protected from other players’ cards until your next turn.",
+        ),
+        LlCardInfo(
+            value = PRINCE,
+            name = "Prince",
+            text = "Choose a player. They discard their hand and draw a new card. If it was the Princess, they are out.",
+            needsTarget = true,
+        ),
+        LlCardInfo(
+            value = KING,
+            name = "King",
+            text = "Trade hands with another player.",
+            needsTarget = true,
+            needsOpponent = true,
+        ),
+        LlCardInfo(
+            value = COUNTESS,
+            name = "Countess",
+            text = "No effect. You must play the Countess if you also hold the King or Prince.",
+            forcedByHold = listOf(KING, PRINCE),
+        ),
+        LlCardInfo(
+            value = PRINCESS,
+            name = "Princess",
+            text = "If you play or discard the Princess, you are out.",
+        ),
+    )
+    private val byValue: Map<Int, LlCardInfo> = catalog.associateBy { it.value }
+
+    fun info(value: Int): LlCardInfo = byValue[value] ?: LlCardInfo(value, "Card $value", "")
+
+    fun name(value: Int): String = info(value).name
+
+    /** The card that must be played now, if the hand holds a forced pair such as Countess and King. */
+    fun forcedCardIn(hand: List<Int>): LlCardInfo? = catalog.firstOrNull { card ->
+        card.value in hand && card.forcedByHold.any { other -> other in hand }
     }
 }
 
@@ -197,15 +251,15 @@ class LoveLetterMatch(
         if (seatId in eliminatedSeats) return "You are out of this round."
         val hand = hands[seatId] ?: return "You are not in this round."
         if (hand.none { it == cardValue }) return "That card is not in your hand."
-        if (cardValue != LlCard.COUNTESS && LlCard.COUNTESS in hand &&
-            (LlCard.KING in hand || LlCard.PRINCE in hand)
-        ) {
-            return "You must play the Countess while you hold the King or Prince."
+        val card = LlCard.info(cardValue)
+        val forced = LlCard.forcedCardIn(hand)
+        if (forced != null && cardValue != forced.value) {
+            val heldNames = forced.forcedByHold.map { LlCard.name(it) }.joinToString(" or ")
+            return "You must play the ${forced.name} while you hold the $heldNames."
         }
 
-        val needsOpponent = cardValue == LlCard.GUARD || cardValue == LlCard.PRIEST ||
-            cardValue == LlCard.BARON || cardValue == LlCard.KING
-        val needsTarget = needsOpponent || cardValue == LlCard.PRINCE
+        val needsOpponent = card.needsOpponent
+        val needsTarget = card.needsTarget
         var target: String? = null
         if (needsTarget) {
             val legal = legalTargets(seatId, opponentsOnly = needsOpponent)
@@ -226,7 +280,7 @@ class LoveLetterMatch(
                 target = chosen
             }
         }
-        if (cardValue == LlCard.GUARD && target != null && (guess == null || guess !in 2..8)) {
+        if (card.needsGuess && target != null && (guess == null || guess !in 2..8)) {
             return "Guess a card value from 2 to 8."
         }
 
@@ -426,19 +480,20 @@ class LoveLetterMatch(
         if (phase != LlPhase.PLAYING) return "A round is not in play."
         if (turnSeatId != seatId) return "It is not your turn."
         val hand = hands[seatId] ?: return "You are not in this round."
-        val forcedCountess = LlCard.COUNTESS in hand &&
-            (LlCard.KING in hand || LlCard.PRINCE in hand)
-        val cards = if (forcedCountess) listOf(LlCard.COUNTESS) else hand.distinct().shuffled(random)
+        val forced = LlCard.forcedCardIn(hand)
+        val cards = if (forced != null) listOf(forced.value) else hand.distinct().shuffled(random)
         var lastError = "You cannot play that card now."
-        for (card in cards) {
-            val needsOpponent = card == LlCard.GUARD || card == LlCard.PRIEST ||
-                card == LlCard.BARON || card == LlCard.KING
-            val needsTarget = needsOpponent || card == LlCard.PRINCE
-            val legal = if (needsTarget) legalTargets(seatId, opponentsOnly = needsOpponent) else emptyList()
-            val target = if (needsTarget) legal.randomOrNull(random) else null
-            if (needsTarget && target == null && legal.isNotEmpty()) continue
-            val guess = if (card == LlCard.GUARD && target != null) (2..8).random(random) else null
-            val error = play(seatId, card, target, guess)
+        for (cardValue in cards) {
+            val card = LlCard.info(cardValue)
+            val legal = if (card.needsTarget) {
+                legalTargets(seatId, opponentsOnly = card.needsOpponent)
+            } else {
+                emptyList()
+            }
+            val target = if (card.needsTarget) legal.randomOrNull(random) else null
+            if (card.needsTarget && target == null && legal.isNotEmpty()) continue
+            val guess = if (card.needsGuess && target != null) (2..8).random(random) else null
+            val error = play(seatId, cardValue, target, guess)
             if (error == null) return null
             lastError = error
         }
@@ -504,6 +559,7 @@ class LoveLetterMatch(
             phase = phase,
             roundNumber = roundNumber,
             activeSeatIds = activeOrder,
+            cardCatalog = LlCard.catalog,
             tokens = activeOrder.associateWith { tokens[it] ?: 0 },
             tokenTarget = tokenTarget,
             turnSeatId = if (phase == LlPhase.PLAYING) turnSeatId else null,

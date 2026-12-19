@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { LlLastPlayView, LoveLetterView, PlayerView } from './protocol'
+import type { LlCardInfo, LlLastPlayView, LoveLetterView, PlayerView } from './protocol'
 
 interface Props {
   view: LoveLetterView
@@ -8,31 +8,93 @@ interface Props {
   onPlay: (cardValue: number, targetSeatId?: string, guess?: number) => void
 }
 
-export const CARD_NAMES: Record<number, string> = {
-  1: 'Guard',
-  2: 'Priest',
-  3: 'Baron',
-  4: 'Handmaid',
-  5: 'Prince',
-  6: 'King',
-  7: 'Countess',
-  8: 'Princess',
+function cardInfo(catalog: LlCardInfo[], value: number | null | undefined): LlCardInfo | undefined {
+  if (value == null) return undefined
+  return catalog.find((card) => card.value === value)
 }
 
-export const CARD_TEXT: Record<number, string> = {
-  1: 'Guess another player’s card, from 2 to 8. If you are right, they are out.',
-  2: 'Privately look at another player’s hand. Your note stays until the round ends.',
-  3: 'Compare hands with another player. The lower card is out.',
-  4: 'You are protected from other players’ cards until your next turn.',
-  5: 'Choose a player. They discard their hand and draw a new card. If it was the Princess, they are out.',
-  6: 'Trade hands with another player.',
-  7: 'No effect. You must play the Countess if you also hold the King or Prince.',
-  8: 'If you play or discard the Princess, you are out.',
-}
-
-function cardName(value: number | null | undefined): string {
-  if (value == null) return 'Card'
-  return CARD_NAMES[value] ?? `Card ${value}`
+/** Simple line art for each Love Letter card. */
+function CardArt({ value }: { value: number }) {
+  const common = {
+    viewBox: '0 0 64 64',
+    className: 'card-art',
+    'aria-hidden': true,
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: 3,
+    strokeLinecap: 'round' as const,
+    strokeLinejoin: 'round' as const,
+  }
+  switch (value) {
+    case 1:
+      return (
+        <svg {...common}>
+          <path d="M32 7 L52 14 V30 C52 43 43 52 32 57 C21 52 12 43 12 30 V14 Z" fill="var(--mint)" />
+          <path d="M22 32 L29 39 L42 24" />
+        </svg>
+      )
+    case 2:
+      return (
+        <svg {...common}>
+          <path d="M5 32 C15 17 49 17 59 32 C49 47 15 47 5 32 Z" fill="var(--mint)" />
+          <circle cx="32" cy="32" r="8" fill="currentColor" stroke="none" />
+          <circle cx="35" cy="29" r="2.5" fill="var(--card)" stroke="none" />
+        </svg>
+      )
+    case 3:
+      return (
+        <svg {...common}>
+          <path d="M32 10 V52" />
+          <path d="M14 18 H50" />
+          <path d="M14 18 L6 36 H22 Z" fill="var(--mint)" />
+          <path d="M50 18 L42 36 H58 Z" fill="var(--mint)" />
+          <path d="M22 52 H42" />
+        </svg>
+      )
+    case 4:
+      return (
+        <svg {...common}>
+          <path d="M32 55 C18 46 7 34 7 19 C17 21 26 28 32 38 C38 28 47 21 57 19 C57 34 46 46 32 55 Z" fill="var(--mint)" />
+          <path d="M32 55 V38" />
+          <path d="M32 38 L13 24" />
+          <path d="M32 38 L51 24" />
+        </svg>
+      )
+    case 5:
+      return (
+        <svg {...common}>
+          <path d="M13 38 L10 18 L23 28 L32 13 L41 28 L54 18 L51 38 Z" fill="var(--mint)" />
+          <path d="M10 48 C22 57 42 57 54 48" />
+          <path d="M54 48 L45 46 M54 48 L48 55" />
+        </svg>
+      )
+    case 6:
+      return (
+        <svg {...common}>
+          <path d="M12 40 L9 17 L23 29 L32 12 L41 29 L55 17 L52 40 Z" fill="var(--mint)" />
+          <path d="M12 50 H52" />
+          <path d="M20 50 L14 44 M20 50 L14 56" />
+          <path d="M44 50 L50 44 M44 50 L50 56" />
+        </svg>
+      )
+    case 7:
+      return (
+        <svg {...common}>
+          <path d="M12 48 L16 19 L26 34 L32 17 L38 34 L48 19 L52 48 Z" fill="var(--mint)" />
+          <circle cx="32" cy="11" r="3" fill="currentColor" stroke="none" />
+          <path d="M18 54 H46" />
+        </svg>
+      )
+    default:
+      return (
+        <svg {...common}>
+          <path d="M16 14 H48 L59 30 L32 57 L5 30 Z" fill="var(--mint)" />
+          <path d="M5 30 H59" />
+          <path d="M16 14 L24 30 L32 57 L40 30 L48 14" />
+          <path d="M24 30 L32 14 L40 30" />
+        </svg>
+      )
+  }
 }
 
 export default function LoveLetterGame({ view, seatId, players, onPlay }: Props) {
@@ -58,24 +120,38 @@ export default function LoveLetterGame({ view, seatId, players, onPlay }: Props)
     return () => window.clearInterval(timer)
   }, [view.phase, view.roundNumber, view.turnSeatId, view.turnSecondsLeft])
 
+  const catalog = view.cardCatalog ?? []
   const nameOf = (id: string | null | undefined): string => {
     if (!id) return 'Player'
     return view.seatNames?.[id] ?? players.find((player) => player.seatId === id)?.name ?? 'Player'
   }
+  const cardName = (value: number | null | undefined): string => {
+    const info = cardInfo(catalog, value)
+    if (info) return info.name
+    return value == null ? 'Card' : `Card ${value}`
+  }
+  const cardText = (value: number | null | undefined): string => cardInfo(catalog, value)?.text ?? ''
 
   const inRound = !!seatId && view.activeSeatIds.includes(seatId)
   const eliminated = !!seatId && view.eliminatedSeatIds.includes(seatId)
   const myTurn = view.phase === 'PLAYING' && view.turnSeatId === seatId && !eliminated
-  const forcedCountess = view.hand.includes(7) && (view.hand.includes(5) || view.hand.includes(6))
+  const forcedCard = catalog.find(
+    (card) =>
+      view.hand.includes(card.value) &&
+      card.forcedByHold.some((other) => view.hand.includes(other)),
+  )
+  const forcedValue = forcedCard?.value ?? null
   const activeCard =
-    selectedCard != null && view.hand.includes(selectedCard) && (!forcedCountess || selectedCard === 7)
+    selectedCard != null &&
+    view.hand.includes(selectedCard) &&
+    (forcedValue == null || selectedCard === forcedValue)
       ? selectedCard
       : null
 
-  const needsOpponent =
-    activeCard === 1 || activeCard === 2 || activeCard === 3 || activeCard === 6
-  const needsTarget = needsOpponent || activeCard === 5
-  const needsGuess = activeCard === 1
+  const activeInfo = cardInfo(catalog, activeCard)
+  const needsOpponent = activeInfo?.needsOpponent ?? false
+  const needsTarget = activeInfo?.needsTarget ?? false
+  const needsGuess = activeInfo?.needsGuess ?? false
   const validTargets = needsTarget
     ? view.activeSeatIds.filter(
         (id) =>
@@ -91,7 +167,7 @@ export default function LoveLetterGame({ view, seatId, players, onPlay }: Props)
 
   function chooseCard(value: number) {
     if (!myTurn) return
-    if (forcedCountess && value !== 7) return
+    if (forcedValue != null && value !== forcedValue) return
     setSelectedCard(value)
     setTarget(null)
     setGuess(null)
@@ -176,14 +252,16 @@ export default function LoveLetterGame({ view, seatId, players, onPlay }: Props)
             <p className="small">Time is almost up. When the timer reaches 0, a random legal move is played.</p>
           ) : null}
 
-          {view.lastPlay ? <p className="last-play">{describeLastPlay(view.lastPlay, nameOf)}</p> : null}
+          {view.lastPlay ? (
+            <p className="last-play">{describeLastPlay(view.lastPlay, nameOf, cardName)}</p>
+          ) : null}
 
           {inRound && !eliminated && view.hand.length > 0 ? (
             <div className="hand">
               {!myTurn ? <p className="field">Your card</p> : null}
               <div className="hand-cards">
                 {view.hand.map((value, index) => {
-                  const disabled = !myTurn || (forcedCountess && value !== 7)
+                  const disabled = !myTurn || (forcedValue != null && value !== forcedValue)
                   const selected = activeCard === value
                   return (
                     <button
@@ -194,17 +272,23 @@ export default function LoveLetterGame({ view, seatId, players, onPlay }: Props)
                       disabled={disabled}
                     >
                       <span className="card-name">{cardName(value)}</span>
+                      <CardArt value={value} />
+                      <span className="card-text">{cardText(value)}</span>
                     </button>
                   )
                 })}
               </div>
-              {myTurn && forcedCountess ? (
-                <p className="small">You hold the Countess with the King or Prince. You must play the Countess.</p>
+              {myTurn && forcedCard ? (
+                <p className="small">
+                  You hold the {forcedCard.name} with the{' '}
+                  {forcedCard.forcedByHold.map((value) => cardName(value)).join(' or ')}. You must play
+                  the {forcedCard.name}.
+                </p>
               ) : null}
 
               {myTurn && activeCard != null ? (
                 <div className="play-panel">
-                  <p className="small">{CARD_TEXT[activeCard]}</p>
+                  <p className="small">{cardText(activeCard)}</p>
                   {needsTarget ? (
                     <div>
                       <p className="field">Choose a target</p>
@@ -317,7 +401,9 @@ export default function LoveLetterGame({ view, seatId, players, onPlay }: Props)
               ))}
             </ul>
           ) : null}
-          {view.lastPlay ? <p className="last-play">{describeLastPlay(view.lastPlay, nameOf)}</p> : null}
+          {view.lastPlay ? (
+            <p className="last-play">{describeLastPlay(view.lastPlay, nameOf, cardName)}</p>
+          ) : null}
           {view.phase === 'ROUND_OVER' ? (
             <p className="small">Waiting for the host to start the next round.</p>
           ) : null}
@@ -333,7 +419,11 @@ export default function LoveLetterGame({ view, seatId, players, onPlay }: Props)
   )
 }
 
-function describeLastPlay(play: LlLastPlayView, nameOf: (id: string | null | undefined) => string): string {
+function describeLastPlay(
+  play: LlLastPlayView,
+  nameOf: (id: string | null | undefined) => string,
+  cardName: (value: number | null | undefined) => string,
+): string {
   const actor = nameOf(play.actorSeatId)
   const target = nameOf(play.targetSeatId)
   switch (play.cardValue) {

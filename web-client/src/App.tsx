@@ -3,19 +3,27 @@ import {
   ConfirmDialog,
   InfoDrawer,
   PlayersDrawer,
+  ScoresDrawer,
   ThemeDrawer,
   type ConfirmRequest,
   type DrawerKind,
   type HostControls,
 } from './Drawers'
+import BrandMark from './BrandMark'
 import LoveLetterGame from './LoveLetterGame'
+import WerewolfGame from './WerewolfGame'
 import {
+  HOST_ACTIONS,
   PROTOCOL_VERSION,
   type ClientMessage,
   type GameId,
+  type GameInfo,
+  type HostActionId,
   type LoveLetterView,
   type PlayerView,
+  type ScoreboardView,
   type ServerMessage,
+  type WerewolfView,
 } from './protocol'
 import { applyTheme, loadTheme, saveTheme, type ThemeState } from './theme'
 
@@ -23,6 +31,9 @@ type Status = 'idle' | 'connecting' | 'joined' | 'reconnecting'
 
 const NAME_KEY = 'roundtable.guestName'
 const LEGACY_TOKEN_KEY = 'roundtable.guestToken'
+const PLAYER_ID_KEY = 'roundtable.playerId'
+const ALERTS_KEY = 'roundtable.turnAlerts'
+const EMPTY_SCOREBOARD: ScoreboardView = { entries: [] }
 const STOP_RECONNECT_CODES = new Set([
   'ROOM_NOT_FOUND',
   'ROOM_FULL',
@@ -30,6 +41,8 @@ const STOP_RECONNECT_CODES = new Set([
   'UPDATE_REQUIRED',
   'FORBIDDEN_ORIGIN',
 ])
+
+let fallbackPlayerId: string | null = null
 
 function tokenKey(roomId: string): string {
   return `roundtable.guestToken.${roomId}`
@@ -39,8 +52,8 @@ function hostKeyKey(roomId: string): string {
   return `roundtable.hostKey.${roomId}`
 }
 
-// The host phone opens the room with #host=<key>. Keep the key in this tab only
-// and remove it from the address bar so it is not shared by accident.
+// The connector phone opens its play room with #host=<key>. Keep the key in
+// this tab only and remove it from the address bar so it is not shared.
 function loadHostKey(roomId: string): string {
   try {
     const params = new URLSearchParams(window.location.hash.slice(1))
@@ -106,37 +119,102 @@ function saveName(name: string) {
   }
 }
 
-function JoinQrCard({ roomId }: { roomId: string }) {
+function generatePlayerId(): string {
+  const random = Math.random().toString(36).slice(2, 12) + Math.random().toString(36).slice(2, 8)
+  return `p-${Date.now().toString(36)}-${random}`
+}
+
+/** A stable id for this browser, used to keep a player's score across renames and restarts. */
+function loadPlayerId(): string {
+  try {
+    const saved = window.localStorage.getItem(PLAYER_ID_KEY)
+    if (saved && saved.length >= 8) return saved
+    const next = generatePlayerId()
+    window.localStorage.setItem(PLAYER_ID_KEY, next)
+    return next
+  } catch {
+    if (!fallbackPlayerId) fallbackPlayerId = generatePlayerId()
+    return fallbackPlayerId
+  }
+}
+
+function loadAlertsEnabled(): boolean {
+  try {
+    return window.localStorage.getItem(ALERTS_KEY) !== 'off'
+  } catch {
+    return true
+  }
+}
+
+function saveAlertsEnabled(enabled: boolean) {
+  try {
+    window.localStorage.setItem(ALERTS_KEY, enabled ? 'on' : 'off')
+  } catch {
+    // Ignore.
+  }
+}
+
+function vibrateTurn() {
+  try {
+    if (typeof navigator.vibrate === 'function') {
+      navigator.vibrate([220, 100, 220])
+    }
+  } catch {
+    // Vibration may be blocked by the browser. The on-screen prompt still shows.
+  }
+}
+
+async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch {
+    // Fall through to the legacy copy path.
+  }
+  try {
+    const area = document.createElement('textarea')
+    area.value = text
+    area.setAttribute('readonly', '')
+    area.style.position = 'fixed'
+    area.style.opacity = '0'
+    document.body.appendChild(area)
+    area.select()
+    let ok = false
+    try {
+      ok = document.execCommand('copy')
+    } catch {
+      ok = false
+    }
+    document.body.removeChild(area)
+    return ok
+  } catch {
+    return false
+  }
+}
+
+function loadRoomLink(roomId: string): string {
+  return `${window.location.origin}/r/${roomId}`
+}
+
+function JoinQrCard({
+  roomId,
+  shareLabel,
+  onShare,
+}: {
+  roomId: string
+  shareLabel: string
+  onShare: () => void
+}) {
   const [copied, setCopied] = useState(false)
-  const link = `${window.location.origin}/r/${roomId}`
+  const link = loadRoomLink(roomId)
   const hostName = window.location.hostname
   const localOnly =
     hostName === 'localhost' || hostName === '127.0.0.1' || hostName === '::1' || hostName === '[::1]'
 
   async function copyLink() {
-    let ok = false
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(link)
-        ok = true
-      } else {
-        const area = document.createElement('textarea')
-        area.value = link
-        area.setAttribute('readonly', '')
-        area.style.position = 'fixed'
-        area.style.opacity = '0'
-        document.body.appendChild(area)
-        area.select()
-        try {
-          ok = document.execCommand('copy')
-        } catch {
-          ok = false
-        }
-        document.body.removeChild(area)
-      }
-    } catch {
-      ok = false
-    }
+    const ok = await copyText(link)
     if (ok) {
       setCopied(true)
       window.setTimeout(() => setCopied(false), 2000)
@@ -153,13 +231,18 @@ function JoinQrCard({ roomId }: { roomId: string }) {
         <img src={`/qr/${roomId}`} alt={`QR code to join room ${roomId}`} width={190} height={190} />
       </div>
       <p className="join-link">{link}</p>
-      <button type="button" className="secondary" onClick={copyLink}>
-        {copied ? 'Copied' : 'Copy link'}
-      </button>
+      <div className="row">
+        <button type="button" className="primary grow-btn" onClick={onShare}>
+          {shareLabel || 'Share link'}
+        </button>
+        <button type="button" className="secondary grow-btn" onClick={copyLink}>
+          {copied ? 'Copied' : 'Copy link'}
+        </button>
+      </div>
       {localOnly ? (
         <p className="notice">
           This page is open on localhost, so guests cannot use this link. Open the room from the
-          host phone link to get a Wi-Fi address.
+          connector phone link to get a Wi-Fi address.
         </p>
       ) : null}
     </div>
@@ -182,7 +265,10 @@ export default function App() {
   const [guesses, setGuesses] = useState<{ seatId: string; name: string; value: number }[]>([])
   const [winnerSeatId, setWinnerSeatId] = useState<string | null>(null)
   const [game, setGame] = useState<GameId>('SECRET_NUMBER')
+  const [games, setGames] = useState<GameInfo[]>([])
   const [loveLetter, setLoveLetter] = useState<LoveLetterView | null>(null)
+  const [werewolf, setWerewolf] = useState<WerewolfView | null>(null)
+  const [scoreboard, setScoreboard] = useState<ScoreboardView>(EMPTY_SCOREBOARD)
   const [guessValue, setGuessValue] = useState<string>('')
   const [error, setError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
@@ -191,6 +277,8 @@ export default function App() {
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null)
   const [hostKey] = useState(() => loadHostKey(roomId))
   const [theme, setTheme] = useState<ThemeState>(loadTheme)
+  const [alertsEnabled, setAlertsEnabled] = useState<boolean>(loadAlertsEnabled)
+  const [shareLabel, setShareLabel] = useState('')
 
   const socketRef = useRef<WebSocket | null>(null)
   const heartbeatRef = useRef<number | null>(null)
@@ -198,14 +286,23 @@ export default function App() {
   const nameRef = useRef<string>('')
   const tokenRef = useRef<string>(loadSavedToken(roomId))
   const hostKeyRef = useRef<string>(hostKey)
+  const playerIdRef = useRef<string>(loadPlayerId())
   const shouldReconnectRef = useRef(false)
   const hasJoinedRef = useRef(false)
   const attemptRef = useRef(0)
+  const previousTurnRef = useRef<string | null>(null)
+  const shareLabelTimerRef = useRef<number | null>(null)
 
   useEffect(() => {
     applyTheme(theme)
     saveTheme(theme)
   }, [theme])
+
+  useEffect(() => {
+    return () => {
+      if (shareLabelTimerRef.current !== null) window.clearTimeout(shareLabelTimerRef.current)
+    }
+  }, [])
 
   function clearHeartbeat() {
     if (heartbeatRef.current !== null) {
@@ -247,7 +344,9 @@ export default function App() {
     closeSocket()
     setError(null)
     const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws'
-    const socket = new WebSocket(`${scheme}://${window.location.host}/ws`)
+    const socket = new WebSocket(
+      `${scheme}://${window.location.host}/ws/${encodeURIComponent(roomId)}`,
+    )
     socketRef.current = socket
     hasJoinedRef.current = false
 
@@ -262,6 +361,7 @@ export default function App() {
           roomId,
           token: tokenRef.current || undefined,
           hostKey: hostKeyRef.current || undefined,
+          playerId: playerIdRef.current,
         },
       }
       socket.send(JSON.stringify(message))
@@ -286,6 +386,14 @@ export default function App() {
         setSeatId(message.joined.seatId)
         tokenRef.current = message.joined.token
         saveToken(roomId, message.joined.token)
+        if (message.joined.playerId && message.joined.playerId.length >= 8) {
+          playerIdRef.current = message.joined.playerId
+          try {
+            window.localStorage.setItem(PLAYER_ID_KEY, message.joined.playerId)
+          } catch {
+            // Ignore storage errors.
+          }
+        }
         setStatus('joined')
         attemptRef.current = 0
         setAttempt(0)
@@ -297,7 +405,10 @@ export default function App() {
         setGuesses(message.view.guesses ?? [])
         setWinnerSeatId(message.view.winnerSeatId ?? null)
         setGame(message.view.game ?? 'SECRET_NUMBER')
+        setGames(message.view.games ?? [])
         setLoveLetter(message.view.loveLetter ?? null)
+        setWerewolf(message.view.werewolf ?? null)
+        setScoreboard(message.view.scoreboard ?? EMPTY_SCOREBOARD)
         setYouAreHost(message.view.youAreHost ?? false)
       } else if (message.type === 'ERROR') {
         const code = message.error?.code ?? ''
@@ -310,8 +421,12 @@ export default function App() {
           setSeatId(null)
           setPlayers([])
           setLoveLetter(null)
+          setWerewolf(null)
+          setScoreboard(EMPTY_SCOREBOARD)
           setGame('SECRET_NUMBER')
+          setGames([])
           setYouAreHost(false)
+          setDrawer(null)
           setStatus('idle')
         } else if (code === 'KICKED') {
           shouldReconnectRef.current = false
@@ -326,7 +441,10 @@ export default function App() {
           setGuesses([])
           setWinnerSeatId(null)
           setLoveLetter(null)
+          setWerewolf(null)
+          setScoreboard(EMPTY_SCOREBOARD)
           setGame('SECRET_NUMBER')
+          setGames([])
           setYouAreHost(false)
           setDrawer(null)
           setStatus('idle')
@@ -351,7 +469,7 @@ export default function App() {
     socket.onerror = () => {
       if (socketRef.current !== socket) return
       if (!hasJoinedRef.current) {
-        setError('Could not reach the host. Check that you are on the same network as the host.')
+        setError('Could not reach the room. Check that you are on the same network as the connector phone.')
       }
     }
 
@@ -407,7 +525,10 @@ export default function App() {
     setSeatId(null)
     setPlayers([])
     setLoveLetter(null)
+    setWerewolf(null)
+    setScoreboard(EMPTY_SCOREBOARD)
     setGame('SECRET_NUMBER')
+    setGames([])
     setYouAreHost(false)
   }
 
@@ -431,7 +552,10 @@ export default function App() {
     setGuesses([])
     setWinnerSeatId(null)
     setLoveLetter(null)
+    setWerewolf(null)
+    setScoreboard(EMPTY_SCOREBOARD)
     setGame('SECRET_NUMBER')
+    setGames([])
     setYouAreHost(false)
     setError(null)
     setDrawer(null)
@@ -444,14 +568,35 @@ export default function App() {
     socket.send(JSON.stringify(message))
   }
 
-  function sendHostAction(action: string, actionGame?: GameId) {
+  function sendHostAction(
+    action: HostActionId,
+    actionGame?: GameId,
+    wwDeck?: { roles: string[]; centerCount: number },
+  ) {
     const socket = socketRef.current
     if (!socket || socket.readyState !== WebSocket.OPEN) return
     const message: ClientMessage = {
       v: PROTOCOL_VERSION,
       type: 'HOST_ACTION',
-      hostAction: { action, game: actionGame },
+      hostAction: { action, game: actionGame, wwDeck },
     }
+    socket.send(JSON.stringify(message))
+  }
+
+  function sendRename(newName: string) {
+    const socket = socketRef.current
+    if (!socket || socket.readyState !== WebSocket.OPEN) return
+    const message: ClientMessage = { v: PROTOCOL_VERSION, type: 'RENAME', rename: { name: newName } }
+    socket.send(JSON.stringify(message))
+    setName(newName)
+    nameRef.current = newName
+    saveName(newName)
+  }
+
+  function sendWerewolfAction(message: ClientMessage) {
+    const socket = socketRef.current
+    if (!socket || socket.readyState !== WebSocket.OPEN) return
+    setError(null)
     socket.send(JSON.stringify(message))
   }
 
@@ -482,25 +627,14 @@ export default function App() {
     socket.send(JSON.stringify(message))
   }
 
-  function changeName() {
-    leaveRoom()
-    try {
-      window.localStorage.removeItem(NAME_KEY)
-    } catch {
-      // Ignore.
-    }
-    setName('')
-    nameRef.current = ''
-  }
-
-  function askChangeName() {
+  function askRename(newName: string) {
     setConfirm({
-      title: 'Use a different name?',
-      message: 'You will leave this room and lose your seat. You can join again with a new name.',
-      confirmLabel: 'Leave and change name',
+      title: `Change your name to ${newName}?`,
+      message: 'Your seat, cards and score stay the same. Everyone in the room will see the new name at once.',
+      confirmLabel: 'Change name',
       onConfirm: () => {
         setConfirm(null)
-        changeName()
+        sendRename(newName)
       },
     })
   }
@@ -538,65 +672,200 @@ export default function App() {
         confirmLabel: 'Reveal',
         onConfirm: () => {
           setConfirm(null)
-          sendHostAction('REVEAL_ROUND')
+          sendHostAction(HOST_ACTIONS.REVEAL_ROUND)
         },
       })
     } else {
-      sendHostAction('REVEAL_ROUND')
+      sendHostAction(HOST_ACTIONS.REVEAL_ROUND)
     }
   }
 
+  function gameName(id: GameId): string {
+    return games.find((item) => item.id === id)?.name ?? id
+  }
+
   function askSelectGame(nextGame: GameId) {
-    const nextName = nextGame === 'SECRET_NUMBER' ? 'Secret Number' : 'Love Letter'
-    if (game === 'LOVE_LETTER' && loveLetter?.phase === 'MATCH_OVER') {
+    const nextName = gameName(nextGame)
+    const finishedLoveLetter = game === 'LOVE_LETTER' && loveLetter?.phase === 'MATCH_OVER'
+    const finishedWerewolf = game === 'WEREWOLF' && werewolf?.phase === 'REVEALED'
+    if (finishedLoveLetter || finishedWerewolf) {
+      const oldName = gameName(game)
       setConfirm({
         title: `Switch to ${nextName}?`,
-        message: 'Switching clears the finished Love Letter match, including tokens and the winner.',
+        message: `Switching clears the finished ${oldName} match, including tokens and the result. Scores stay.`,
         confirmLabel: 'Switch',
         onConfirm: () => {
           setConfirm(null)
-          sendHostAction('SELECT_GAME', nextGame)
+          sendHostAction(HOST_ACTIONS.SELECT_GAME, nextGame)
         },
       })
     } else {
-      sendHostAction('SELECT_GAME', nextGame)
+      sendHostAction(HOST_ACTIONS.SELECT_GAME, nextGame)
     }
   }
 
   function askNewLoveLetterMatch() {
     setConfirm({
       title: 'Start a new match?',
-      message: 'This clears the current Love Letter match, including tokens and the winner.',
+      message: 'This clears the current Love Letter match, including tokens and the winner. Scores stay.',
       confirmLabel: 'New match',
       onConfirm: () => {
         setConfirm(null)
-        sendHostAction('NEW_LL_MATCH')
+        sendHostAction(HOST_ACTIONS.NEW_LL_MATCH)
       },
     })
   }
 
+  function askFinishWerewolfVote() {
+    const missing = (werewolf?.activeSeatIds.length ?? 0) - (werewolf?.votedSeatIds.length ?? 0)
+    if (missing > 0) {
+      setConfirm({
+        title: 'Finish the vote now?',
+        message: `${missing} ${missing === 1 ? 'player has' : 'players have'} not voted yet. They will count as abstaining.`,
+        confirmLabel: 'Finish vote',
+        onConfirm: () => {
+          setConfirm(null)
+          sendHostAction(HOST_ACTIONS.FINISH_WW_VOTE)
+        },
+      })
+    } else {
+      sendHostAction(HOST_ACTIONS.FINISH_WW_VOTE)
+    }
+  }
+
+  function askNewWerewolfMatch() {
+    setConfirm({
+      title: 'Start a new match?',
+      message: 'This clears the current Werewolf match, final cards and votes. Scores stay.',
+      confirmLabel: 'New match',
+      onConfirm: () => {
+        setConfirm(null)
+        sendHostAction(HOST_ACTIONS.NEW_WW_MATCH)
+      },
+    })
+  }
+
+  function askResetScores() {
+    setConfirm({
+      title: 'Reset the scoreboard?',
+      message: 'Every win for every game in this room is cleared. This cannot be undone.',
+      confirmLabel: 'Reset scores',
+      onConfirm: () => {
+        setConfirm(null)
+        sendHostAction(HOST_ACTIONS.RESET_SCOREBOARD)
+      },
+    })
+  }
+
+  function toggleAlerts() {
+    setAlertsEnabled((current) => {
+      const next = !current
+      saveAlertsEnabled(next)
+      if (next) vibrateTurn()
+      return next
+    })
+  }
+
+  async function shareRoom() {
+    const url = loadRoomLink(roomId)
+    const title = `Roundtable room ${roomId}`
+    const text = `Join Roundtable room ${roomId}`
+    let label = 'Use copy instead'
+    const nav = navigator as Navigator & {
+      share?: (data: { title?: string; text?: string; url?: string }) => Promise<void>
+    }
+    if (typeof nav.share === 'function') {
+      try {
+        await nav.share({ title, text, url })
+        label = 'Shared'
+        setShareLabel(label)
+        if (shareLabelTimerRef.current !== null) window.clearTimeout(shareLabelTimerRef.current)
+        shareLabelTimerRef.current = window.setTimeout(() => setShareLabel(''), 2200)
+        return
+      } catch (shareError) {
+        if (shareError instanceof DOMException && shareError.name === 'AbortError') return
+      }
+    }
+    const copied = await copyText(url)
+    label = copied ? 'Link copied' : 'Could not share'
+    setShareLabel(label)
+    if (shareLabelTimerRef.current !== null) window.clearTimeout(shareLabelTimerRef.current)
+    shareLabelTimerRef.current = window.setTimeout(() => setShareLabel(''), 2200)
+  }
+
+  // Vibrate when it becomes my turn in Love Letter, or when Werewolf needs my action or vote.
+  useEffect(() => {
+    if (status !== 'joined' || !seatId) {
+      previousTurnRef.current = null
+      return
+    }
+    let turnKey: string | null = null
+    if (game === 'LOVE_LETTER' && loveLetter) {
+      if (
+        loveLetter.phase === 'PLAYING' &&
+        loveLetter.turnSeatId === seatId &&
+        !loveLetter.eliminatedSeatIds.includes(seatId)
+      ) {
+        turnKey = `ll:${loveLetter.roundNumber}:${loveLetter.turnSeatId}`
+      }
+    } else if (game === 'WEREWOLF' && werewolf && werewolf.activeSeatIds.includes(seatId)) {
+      if (werewolf.phase === 'NIGHT' && werewolf.pendingAction) {
+        turnKey = `ww:${werewolf.roundNumber}:night:${werewolf.nightStep}`
+      } else if (werewolf.phase === 'DISCUSSION') {
+        turnKey = `ww:${werewolf.roundNumber}:discussion`
+      } else if (werewolf.phase === 'VOTE' && !werewolf.myVoteTargetId) {
+        turnKey = `ww:${werewolf.roundNumber}:vote:${werewolf.myVoteTargetId ?? 'none'}`
+      }
+    }
+    if (turnKey && turnKey !== previousTurnRef.current && alertsEnabled) {
+      vibrateTurn()
+    }
+    previousTurnRef.current = turnKey
+  }, [status, seatId, game, loveLetter, werewolf, alertsEnabled])
+
   const kickDisabled =
     (game === 'SECRET_NUMBER' && roundState === 'GUESSING') ||
-    (game === 'LOVE_LETTER' && loveLetter?.phase === 'PLAYING')
+    (game === 'LOVE_LETTER' && loveLetter?.phase === 'PLAYING') ||
+    (game === 'WEREWOLF' &&
+      werewolf?.phase !== undefined &&
+      werewolf.phase !== 'LOBBY' &&
+      werewolf.phase !== 'REVEALED')
 
   const llPhase = loveLetter?.phase ?? 'LOBBY'
-  const inLobby = game === 'SECRET_NUMBER' ? roundState === 'LOBBY' : llPhase === 'LOBBY'
+  const wwPhase = werewolf?.phase ?? 'LOBBY'
+  const inLobby =
+    game === 'SECRET_NUMBER'
+      ? roundState === 'LOBBY'
+      : game === 'LOVE_LETTER'
+        ? llPhase === 'LOBBY'
+        : wwPhase === 'LOBBY'
 
   const hostControls: HostControls | null =
     youAreHost && status === 'joined'
-      ? {
+      ?         {
           game,
+          games,
           roundState,
           loveLetter,
+          werewolf,
           playerCount: players.length,
           guessedCount: guessedSeatIds.length,
+          scoreCount: scoreboard.entries.length,
           onSelectGame: askSelectGame,
-          onStartRound: () => sendHostAction('START_ROUND'),
+          onStartRound: () => sendHostAction(HOST_ACTIONS.START_ROUND),
           onReveal: askRevealRound,
-          onNewRound: () => sendHostAction('NEW_ROUND'),
-          onStartMatch: () => sendHostAction('START_LL_MATCH'),
-          onNextRound: () => sendHostAction('NEXT_LL_ROUND'),
+          onNewRound: () => sendHostAction(HOST_ACTIONS.NEW_ROUND),
+          onStartMatch: () => sendHostAction(HOST_ACTIONS.START_LL_MATCH),
+          onNextRound: () => sendHostAction(HOST_ACTIONS.NEXT_LL_ROUND),
           onNewMatch: askNewLoveLetterMatch,
+          onSetWwDeck: (roles, centerCount) =>
+            sendHostAction(HOST_ACTIONS.SET_WW_DECK, undefined, { roles, centerCount }),
+          onResetWwDeck: () => sendHostAction(HOST_ACTIONS.RESET_WW_DECK),
+          onStartWwMatch: () => sendHostAction(HOST_ACTIONS.START_WW_MATCH),
+          onStartWwVote: () => sendHostAction(HOST_ACTIONS.START_WW_VOTE),
+          onFinishWwVote: askFinishWerewolfVote,
+          onNewWwMatch: askNewWerewolfMatch,
+          onResetScores: askResetScores,
         }
       : null
 
@@ -643,179 +912,239 @@ export default function App() {
   const myName = players.find((player) => player.seatId === seatId)?.name
 
   return (
-    <main className="shell">
-      <header className="head">
-        <div className="row head-row">
-          <span className="eyebrow">Roundtable · local party</span>
-          <div className="head-actions">
-            {status !== 'idle' ? (
-              <button type="button" className="icon-btn" onClick={() => setDrawer('players')}>
-                {youAreHost ? 'Host' : 'Players'}
-              </button>
-            ) : null}
-            {status !== 'idle' ? (
-              <button type="button" className="icon-btn" onClick={() => setDrawer('info')}>
-                Rules
-              </button>
-            ) : null}
-            <button type="button" className="icon-btn" onClick={() => setDrawer('theme')}>
-              Theme
-            </button>
-          </div>
-        </div>
-        <h1>Join the table.</h1>
-      </header>
-
-      <section className="card">
-        <div className="row">
-          <h2>Room {roomId}</h2>
-          <span className="chip">Local network</span>
-        </div>
-
-        {status === 'idle' || status === 'connecting' ? (
-          <form
-            className="form"
-            onSubmit={(event) => {
-              event.preventDefault()
-              join()
-            }}
-          >
-            <label className="field" htmlFor="name">
-              Your display name
-            </label>
-            <input
-              id="name"
-              value={name}
-              maxLength={24}
-              onChange={(event) => setName(event.target.value)}
-              placeholder="e.g. Maya"
-              autoComplete="off"
-              autoCapitalize="words"
-              disabled={status === 'connecting'}
-            />
-            <button type="submit" className="primary" disabled={!name.trim() || status === 'connecting'}>
-              {status === 'connecting' ? 'Joining…' : 'Join room'}
-            </button>
-            <p className="small">No account needed. Everyone in this room can see your name.</p>
-          </form>
-        ) : null}
-
-        {status === 'joined' ? (
-          <div className="joined">
-            <p className="ok">
-              You are in as {myName ?? 'guest'}.
-              {youAreHost ? ' You are the host.' : ''}
-            </p>
-            {youAreHost && inLobby ? <JoinQrCard roomId={roomId} /> : null}
-            {game === 'LOVE_LETTER' && loveLetter ? (
-              <LoveLetterGame view={loveLetter} seatId={seatId} players={players} onPlay={playLoveLetter} />
-            ) : (
-              <section className="game">
-                <h3>Secret Number</h3>
-                {roundState === 'LOBBY' ? (
-                  <p className="small">
-                    {youAreHost
-                      ? 'Open the Host panel to start a round.'
-                      : 'Waiting for the host to start a round.'}
-                  </p>
-                ) : null}
-                {roundState === 'GUESSING' ? (
-                  <div className="stack">
-                    <p className="small">
-                      Guess a number from 1 to 100. {guessedSeatIds.length} of {players.length} guessed.
-                    </p>
-                    {seatId && !guessedSeatIds.includes(seatId) ? (
-                      <div className="row">
-                        <input
-                          type="number"
-                          min={1}
-                          max={100}
-                          value={guessValue}
-                          onChange={(event) => setGuessValue(event.target.value)}
-                          placeholder="Your guess"
-                        />
-                        <button type="button" className="primary" onClick={submitGuess}>
-                          Guess
-                        </button>
-                      </div>
-                    ) : (
-                      <p className="ok">Your guess is in. Waiting for the reveal.</p>
-                    )}
-                  </div>
-                ) : null}
-                {roundState === 'REVEALED' ? (
-                  <div className="stack">
-                    <p className="ok">Target: {target}</p>
-                    <ul className="players">
-                      {guesses.map((guess) => (
-                        <li key={guess.seatId}>
-                          <span className="avatar">{guess.name.slice(0, 1).toUpperCase()}</span>
-                          <span>
-                            {guess.name}: {guess.value}
-                            {guess.seatId === winnerSeatId ? ' (closest)' : ''}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                ) : null}
-              </section>
-            )}
-          </div>
-        ) : null}
-
-        {status === 'reconnecting' ? (
-          <div className="joined">
-            <p className="notice">
-              Connection lost. Reconnecting automatically (try {attempt})…
-            </p>
-            <div className="row">
-              <button type="button" className="primary grow-btn" onClick={reconnectNow}>
-                Reconnect now
-              </button>
-              <button type="button" className="secondary grow-btn" onClick={stopReconnecting}>
-                Stop
+    <>
+      <a className="skip-link" href="#main-content">
+        Skip to content
+      </a>
+      <main className="shell" id="main-content">
+        <header className="head">
+          <div className="row head-row">
+            <span className="brand">
+              <BrandMark className="brand-mark" />
+              <span className="eyebrow">Roundtable · local party</span>
+            </span>
+            <div className="head-actions">
+              {status !== 'idle' ? (
+                <button type="button" className="icon-btn" onClick={() => setDrawer('players')}>
+                  {youAreHost ? 'Host' : 'Players'}
+                </button>
+              ) : null}
+              {status !== 'idle' ? (
+                <button type="button" className="icon-btn" onClick={() => setDrawer('scores')}>
+                  Scores
+                </button>
+              ) : null}
+              {status !== 'idle' ? (
+                <button type="button" className="icon-btn" onClick={() => setDrawer('info')}>
+                  Rules
+                </button>
+              ) : null}
+              <button type="button" className="icon-btn" onClick={() => setDrawer('theme')}>
+                Theme
               </button>
             </div>
-            <p className="small">Use the Players panel to change your name.</p>
           </div>
+          <h1>Join the table.</h1>
+        </header>
+
+        <section className="card" aria-label={`Room ${roomId}`}>
+          <div className="row">
+            <h2>Room {roomId}</h2>
+            <span className="chip">Local network</span>
+          </div>
+
+          {status === 'idle' || status === 'connecting' ? (
+            <form
+              className="form"
+              onSubmit={(event) => {
+                event.preventDefault()
+                join()
+              }}
+            >
+              <label className="field" htmlFor="name">
+                Your display name
+              </label>
+              <input
+                id="name"
+                value={name}
+                maxLength={24}
+                onChange={(event) => setName(event.target.value)}
+                placeholder="e.g. Maya"
+                autoComplete="off"
+                autoCapitalize="words"
+                disabled={status === 'connecting'}
+              />
+              <button type="submit" className="primary" disabled={!name.trim() || status === 'connecting'}>
+                {status === 'connecting' ? 'Joining…' : 'Join room'}
+              </button>
+              <p className="small">No account needed. Everyone in this room can see your name.</p>
+            </form>
+          ) : null}
+
+          {status === 'joined' ? (
+            <div className="joined">
+              <p className="ok" role="status">
+                You are in as {myName ?? 'guest'}.
+                {youAreHost ? ' You are the host.' : ''}
+              </p>
+              {inLobby ? (
+                <JoinQrCard roomId={roomId} shareLabel={shareLabel} onShare={shareRoom} />
+              ) : null}
+              {game === 'LOVE_LETTER' && loveLetter ? (
+                <LoveLetterGame view={loveLetter} seatId={seatId} players={players} onPlay={playLoveLetter} />
+              ) : game === 'WEREWOLF' && werewolf ? (
+                <WerewolfGame
+                  view={werewolf}
+                  seatId={seatId}
+                  players={players}
+                  onAction={(targets) =>
+                    sendWerewolfAction({
+                      v: PROTOCOL_VERSION,
+                      type: 'WW_ACTION',
+                      wwAction: { targets },
+                    })
+                  }
+                  onVote={(targetSeatId) =>
+                    sendWerewolfAction({ v: PROTOCOL_VERSION, type: 'WW_VOTE', wwVote: { targetSeatId } })
+                  }
+                />
+              ) : game === 'WEREWOLF' ? (
+                <section className="game">
+                  <h3>Werewolf</h3>
+                  <p className="small">Waiting for the room view.</p>
+                </section>
+              ) : (
+                <section className="game">
+                  <h3>Secret Number</h3>
+                  {roundState === 'LOBBY' ? (
+                    <p className="small">
+                      {youAreHost
+                        ? 'Open the Host panel to start a round.'
+                        : 'Waiting for the host to start a round.'}
+                    </p>
+                  ) : null}
+                  {roundState === 'GUESSING' ? (
+                    <div className="stack">
+                      <p className="small">
+                        Guess a number from 1 to 100. {guessedSeatIds.length} of {players.length} guessed.
+                      </p>
+                      {seatId && !guessedSeatIds.includes(seatId) ? (
+                        <div className="row">
+                          <input
+                            type="number"
+                            min={1}
+                            max={100}
+                            value={guessValue}
+                            onChange={(event) => setGuessValue(event.target.value)}
+                            placeholder="Your guess"
+                            aria-label="Your guess from 1 to 100"
+                          />
+                          <button type="button" className="primary" onClick={submitGuess}>
+                            Guess
+                          </button>
+                        </div>
+                      ) : (
+                        <p className="ok">Your guess is in. Waiting for the reveal.</p>
+                      )}
+                    </div>
+                  ) : null}
+                  {roundState === 'REVEALED' ? (
+                    <div className="stack">
+                      <p className="ok">Target: {target}</p>
+                      <ul className="players">
+                        {guesses.map((guess) => (
+                          <li key={guess.seatId}>
+                            <span className="avatar">{guess.name.slice(0, 1).toUpperCase()}</span>
+                            <span>
+                              {guess.name}: {guess.value}
+                              {guess.seatId === winnerSeatId ? ' (closest)' : ''}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
+                </section>
+              )}
+            </div>
+          ) : null}
+
+          {status === 'reconnecting' ? (
+            <div className="joined">
+              <p className="notice" role="status">
+                Connection lost. Reconnecting automatically (try {attempt})…
+              </p>
+              <div className="row">
+                <button type="button" className="primary grow-btn" onClick={reconnectNow}>
+                  Reconnect now
+                </button>
+                <button type="button" className="secondary grow-btn" onClick={stopReconnecting}>
+                  Stop
+                </button>
+              </div>
+              <p className="small">Your name is saved. You can rename yourself after you reconnect.</p>
+            </div>
+          ) : null}
+
+          {error ? (
+            <p className="notice" role="alert">
+              {error}
+            </p>
+          ) : null}
+        </section>
+
+        <p className="hint">
+          Keep this page open while the connector keeps the room open. Your name and seat are saved on
+          this phone, so a reload or dropped connection rejoins on its own. Opening this link in a newer
+          tab moves the seat to that tab.
+        </p>
+
+        {drawer === 'players' ? (
+          <PlayersDrawer
+            players={players}
+            seatId={seatId}
+            myName={myName ?? name}
+            canAct={status === 'joined'}
+            youAreHost={youAreHost}
+            kickDisabled={kickDisabled}
+            kickDisabledReason="You cannot kick a player during a round or match."
+            host={hostControls}
+            alertsEnabled={alertsEnabled}
+            shareLabel={shareLabel}
+            onToggleAlerts={toggleAlerts}
+            onShare={shareRoom}
+            onRename={askRename}
+            onKick={askKick}
+            onLeave={askLeave}
+            onClose={() => setDrawer(null)}
+          />
         ) : null}
 
-        {error ? (
-          <p className="notice" role="alert">
-            {error}
-          </p>
+        {drawer === 'scores' ? (
+          <ScoresDrawer
+            games={games}
+            scoreboard={scoreboard}
+            canReset={youAreHost && status === 'joined'}
+            onResetScores={askResetScores}
+            onClose={() => setDrawer(null)}
+          />
         ) : null}
-      </section>
 
-      <p className="hint">
-        Keep this page open while the host keeps the room open. Your name and seat are saved on this phone, so a reload or dropped connection rejoins on its own. Opening this link in a newer tab moves the seat to that tab.
-      </p>
+        {drawer === 'info' ? (
+          <InfoDrawer
+            game={game}
+            roleCatalog={werewolf?.roleCatalog ?? []}
+            cardCatalog={loveLetter?.cardCatalog ?? []}
+            onClose={() => setDrawer(null)}
+          />
+        ) : null}
 
-      {drawer === 'players' ? (
-        <PlayersDrawer
-          players={players}
-          seatId={seatId}
-          canAct={status === 'joined'}
-          canChangeName={status === 'joined' || status === 'reconnecting'}
-          youAreHost={youAreHost}
-          kickDisabled={kickDisabled}
-          kickDisabledReason="You cannot kick a player during a round."
-          host={hostControls}
-          onKick={askKick}
-          onChangeName={askChangeName}
-          onLeave={askLeave}
-          onClose={() => setDrawer(null)}
-        />
-      ) : null}
+        {drawer === 'theme' ? (
+          <ThemeDrawer theme={theme} onChange={setTheme} onClose={() => setDrawer(null)} />
+        ) : null}
 
-      {drawer === 'info' ? <InfoDrawer game={game} onClose={() => setDrawer(null)} /> : null}
-
-      {drawer === 'theme' ? (
-        <ThemeDrawer theme={theme} onChange={setTheme} onClose={() => setDrawer(null)} />
-      ) : null}
-
-      {confirm ? <ConfirmDialog request={confirm} onCancel={() => setConfirm(null)} /> : null}
-    </main>
+        {confirm ? <ConfirmDialog request={confirm} onCancel={() => setConfirm(null)} /> : null}
+      </main>
+    </>
   )
 }

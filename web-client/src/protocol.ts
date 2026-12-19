@@ -1,34 +1,125 @@
-export const PROTOCOL_VERSION = 1
+export const PROTOCOL_VERSION = 4
 export const MAX_SEATS = 20
 export const LL_MAX_PLAYERS = 4
+export const WW_MIN_PLAYERS = 3
+export const WW_MAX_PLAYERS = 10
+export const WW_MAX_CENTER = 3
+export const WW_VOTE_SKIP = 'SKIP'
 
-export type GameId = 'SECRET_NUMBER' | 'LOVE_LETTER'
+export const HOST_ACTIONS = {
+  SELECT_GAME: 'SELECT_GAME',
+  START_ROUND: 'START_ROUND',
+  REVEAL_ROUND: 'REVEAL_ROUND',
+  NEW_ROUND: 'NEW_ROUND',
+  START_LL_MATCH: 'START_LL_MATCH',
+  NEXT_LL_ROUND: 'NEXT_LL_ROUND',
+  NEW_LL_MATCH: 'NEW_LL_MATCH',
+  SET_WW_DECK: 'SET_WW_DECK',
+  RESET_WW_DECK: 'RESET_WW_DECK',
+  START_WW_MATCH: 'START_WW_MATCH',
+  START_WW_VOTE: 'START_WW_VOTE',
+  FINISH_WW_VOTE: 'FINISH_WW_VOTE',
+  NEW_WW_MATCH: 'NEW_WW_MATCH',
+  RESET_SCOREBOARD: 'RESET_SCOREBOARD',
+} as const
+export type HostActionId = (typeof HOST_ACTIONS)[keyof typeof HOST_ACTIONS]
+
+export type GameId = 'SECRET_NUMBER' | 'LOVE_LETTER' | 'WEREWOLF'
+export type WwRoleId =
+  | 'WEREWOLF'
+  | 'SEER'
+  | 'ROBBER'
+  | 'TROUBLEMAKER'
+  | 'INSOMNIAC'
+  | 'DRUNK'
+  | 'TANNER'
+  | 'VILLAGER'
+export type WwSideId = 'VILLAGE' | 'WEREWOLF' | 'TANNER'
+export type WwPhaseId = 'LOBBY' | 'NIGHT' | 'DISCUSSION' | 'VOTE' | 'REVEALED'
+export type WwActionKindId =
+  | 'INSPECT_ONE'
+  | 'INSPECT_CENTER'
+  | 'INSPECT_TWO_CENTER'
+  | 'SWAP_SELF_OTHER'
+  | 'SWAP_TWO_OTHERS'
+  | 'SWAP_CENTER'
+export type WwNoteKindId = 'TEAMMATE' | 'SAW_ROLE' | 'YOUR_CARD'
+
+export type ClientMessageType =
+  | 'JOIN'
+  | 'LEAVE'
+  | 'HEARTBEAT'
+  | 'GUESS'
+  | 'LL_PLAY'
+  | 'KICK'
+  | 'HOST_ACTION'
+  | 'RENAME'
+  | 'WW_ACTION'
+  | 'WW_VOTE'
+export type ServerMessageType = 'JOINED' | 'VIEW' | 'ERROR'
+
+export interface GameInfo {
+  id: GameId
+  name: string
+}
 
 export interface ClientMessage {
   v: number
-  type: 'JOIN' | 'LEAVE' | 'HEARTBEAT' | 'GUESS' | 'LL_PLAY' | 'KICK' | 'HOST_ACTION'
+  type: ClientMessageType
   requestId?: string
-  join?: {
-    name: string
-    roomId: string
-    token?: string
-    hostKey?: string
-  }
-  kick?: {
-    seatId: string
-  }
-  guess?: {
-    value: number
-  }
-  playCard?: {
-    cardValue: number
-    targetSeatId?: string
-    guess?: number
-  }
-  hostAction?: {
-    action: string
-    game?: GameId
-  }
+  join?: JoinPayload
+  kick?: KickPayload
+  guess?: GuessPayload
+  playCard?: LlPlayPayload
+  hostAction?: HostActionPayload
+  rename?: RenamePayload
+  wwAction?: WwActionPayload
+  wwVote?: WwVotePayload
+}
+
+export interface JoinPayload {
+  name: string
+  roomId: string
+  token?: string
+  hostKey?: string
+  playerId?: string
+}
+
+export interface KickPayload {
+  seatId: string
+}
+
+export interface GuessPayload {
+  value: number
+}
+
+export interface LlPlayPayload {
+  cardValue: number
+  targetSeatId?: string
+  guess?: number
+}
+
+export interface WwDeckPayload {
+  roles: string[]
+  centerCount: number
+}
+
+export interface HostActionPayload {
+  action: HostActionId
+  game?: GameId
+  wwDeck?: WwDeckPayload
+}
+
+export interface RenamePayload {
+  name: string
+}
+
+export interface WwActionPayload {
+  targets: string[]
+}
+
+export interface WwVotePayload {
+  targetSeatId?: string | null
 }
 
 export interface PlayerView {
@@ -40,6 +131,89 @@ export interface GuessView {
   seatId: string
   name: string
   value: number
+}
+
+export interface ScoreboardEntry {
+  playerId: string
+  name: string
+  wins: Record<string, number>
+}
+
+export interface ScoreboardView {
+  entries: ScoreboardEntry[]
+}
+
+export interface WwRoleInfo {
+  id: WwRoleId
+  name: string
+  text: string
+  side: WwSideId
+  nightOrder: number
+  actsAtNight: boolean
+  maxCount: number
+}
+
+export interface WwRoleCard {
+  seatId: string
+  role: WwRoleId
+}
+
+export interface WwTarget {
+  id: string
+  label: string
+}
+
+export interface WwActionModeView {
+  kind: WwActionKindId
+  label: string
+  prompt: string
+  hint: string
+  targets: WwTarget[]
+  choose: number
+  submitLabel: string
+  invalidMessage: string
+}
+
+export interface WwActionView {
+  modes: WwActionModeView[]
+  allowSkip: boolean
+  skipLabel: string
+}
+
+export interface WwNoteView {
+  kind: WwNoteKindId
+  seatId?: string | null
+  label?: string | null
+  role?: WwRoleId | null
+}
+
+export interface WwVoteView {
+  voterSeatId: string
+  targetSeatId?: string | null
+}
+
+export interface WerewolfView {
+  phase: WwPhaseId
+  roundNumber: number
+  activeSeatIds: string[]
+  seatNames?: Record<string, string>
+  roleCatalog: WwRoleInfo[]
+  deckRoles: string[]
+  centerCount: number
+  nightStep?: WwRoleId | null
+  role?: WwRoleId | null
+  notes: WwNoteView[]
+  pendingAction?: WwActionView | null
+  votedSeatIds: string[]
+  myVoteTargetId?: string | null
+  votes: WwVoteView[]
+  finalRoles: WwRoleCard[]
+  finalCenterRoles: string[]
+  winningSide?: WwSideId | null
+  winnerSeatIds: string[]
+  eliminatedSeatId?: string | null
+  outcomeTitle?: string | null
+  outcomeDetail?: string | null
 }
 
 export interface LlDiscardView {
@@ -55,6 +229,16 @@ export interface LlRevealedCard {
 export interface LlPeekView {
   targetSeatId: string
   cardValue: number
+}
+
+export interface LlCardInfo {
+  value: number
+  name: string
+  text: string
+  needsTarget: boolean
+  needsOpponent: boolean
+  needsGuess: boolean
+  forcedByHold: number[]
 }
 
 export interface LlLastPlayView {
@@ -74,6 +258,7 @@ export interface LoveLetterView {
   roundNumber: number
   activeSeatIds: string[]
   seatNames?: Record<string, string>
+  cardCatalog: LlCardInfo[]
   tokens: Record<string, number>
   tokenTarget: number
   turnSeatId?: string | null
@@ -92,33 +277,43 @@ export interface LoveLetterView {
   turnSecondsLeft?: number | null
 }
 
+export interface ViewPayload {
+  roomId: string
+  revision: number
+  phase: string
+  maxSeats: number
+  players: PlayerView[]
+  roundState?: string
+  games: GameInfo[]
+  guessedSeatIds?: string[]
+  target?: number | null
+  guesses?: GuessView[]
+  winnerSeatId?: string | null
+  game?: GameId
+  loveLetter?: LoveLetterView | null
+  werewolf?: WerewolfView | null
+  scoreboard?: ScoreboardView
+  youAreHost?: boolean
+}
+
+export interface JoinedPayload {
+  seatId: string
+  displayName: string
+  roomId: string
+  token: string
+  playerId: string
+}
+
+export interface ErrorPayload {
+  code: string
+  message: string
+}
+
 export interface ServerMessage {
   v: number
-  type: 'JOINED' | 'VIEW' | 'ERROR'
+  type: ServerMessageType
   requestId?: string
-  joined?: {
-    seatId: string
-    displayName: string
-    roomId: string
-    token: string
-  }
-  view?: {
-    roomId: string
-    revision: number
-    phase: string
-    maxSeats: number
-    players: PlayerView[]
-    roundState?: string
-    guessedSeatIds?: string[]
-    target?: number | null
-    guesses?: GuessView[]
-    winnerSeatId?: string | null
-    game?: GameId
-    loveLetter?: LoveLetterView | null
-    youAreHost?: boolean
-  }
-  error?: {
-    code: string
-    message: string
-  }
+  joined?: JoinedPayload
+  view?: ViewPayload
+  error?: ErrorPayload
 }

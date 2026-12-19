@@ -1,37 +1,32 @@
 package com.shitdroid.roundtable
 
-import com.shitdroid.roundtable.protocol.GuessView
-import com.shitdroid.roundtable.protocol.PlayerView
-
 import android.content.Context
 import android.content.Intent
 import androidx.compose.runtime.getValue
+import com.shitdroid.roundtable.protocol.GAME_SECRET_NUMBER
+import com.shitdroid.roundtable.protocol.PlayerView
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+
+/** One open room shown on the connector screen. Public data only; no secrets. */
+data class HostRoom(
+    val roomId: String,
+    val players: List<PlayerView> = emptyList(),
+    val hostName: String? = null,
+    val game: String = GAME_SECRET_NUMBER,
+    val phaseLabel: String = "Lobby",
+    val inPlay: Boolean = false,
+    val hostKey: String = "",
+)
 
 sealed interface HostUiState {
     data object Idle : HostUiState
 
     data class Hosting(
-        val roomId: String,
         val port: Int,
         val addresses: List<String>,
-        val players: List<PlayerView>,
-        val roundState: String = "LOBBY",
-        val target: Int? = null,
-        val guessedCount: Int = 0,
-        val guesses: List<GuessView> = emptyList(),
-        val winnerSeatId: String? = null,
-        val game: String = "SECRET_NUMBER",
-        val llPhase: String = "LOBBY",
-        val llRoundNumber: Int = 0,
-        val llTokenTarget: Int = 7,
-        val llTokens: Map<String, Int> = emptyMap(),
-        val llRoundWinnerSeatIds: List<String> = emptyList(),
-        val llMatchWinnerSeatId: String? = null,
-        val llActivePlayers: List<PlayerView> = emptyList(),
-        val hostKey: String = "",
+        val rooms: List<HostRoom> = emptyList(),
     ) : HostUiState
 
     data class Failed(val message: String) : HostUiState
@@ -43,6 +38,13 @@ object HostSession {
 
     internal fun setState(value: HostUiState) {
         _state.value = value
+    }
+
+    internal fun updateRooms(rooms: List<HostRoom>) {
+        val current = _state.value
+        if (current is HostUiState.Hosting) {
+            _state.value = current.copy(rooms = rooms)
+        }
     }
 
     fun start(context: Context) {
@@ -62,12 +64,11 @@ object HostSession {
         }
     }
 
-    fun selectGame(game: String) { HostService.instance?.selectGame(game) }
-    fun startRound() { HostService.instance?.startRound() }
-    fun revealRound() { HostService.instance?.revealRound() }
-    fun newRound() { HostService.instance?.newRound() }
-    fun startLoveLetterMatch() { HostService.instance?.startLoveLetterMatch() }
-    fun nextLoveLetterRound() { HostService.instance?.nextLoveLetterRound() }
-    fun newLoveLetterMatch() { HostService.instance?.newLoveLetterMatch() }
-    fun kickPlayer(seatId: String) { HostService.instance?.kickPlayer(seatId) }
+    fun createRoom() {
+        HostService.instance?.createRoom()
+    }
+
+    fun closeRoom(roomId: String) {
+        HostService.instance?.closeRoom(roomId)
+    }
 }

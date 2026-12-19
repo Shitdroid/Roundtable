@@ -35,13 +35,24 @@ data class RoomConfig(
 private const val MAX_FRAME_BYTES = 64L * 1024
 
 /**
- * Ktor module for the LAN spike: serves the bundled guest app, a health route,
- * and one WebSocket endpoint for the lobby.
+ * Single-room entry point, used by tests and older callers.
  */
 fun Application.roundtableModule(
     config: RoomConfig,
     assets: AssetLoader? = null,
     hub: RoomHub = RoomHub(config.roomId, config.maxSeats),
+) {
+    roundtableModule(RoomRegistry(listOf(hub)), assets)
+}
+
+/**
+ * Multi-room Ktor module: serves the bundled guest app, a health route, one
+ * join route per room and a WebSocket per room. The same Ktor server can hold
+ * several rooms at once; a room can be added or removed while it runs.
+ */
+fun Application.roundtableModule(
+    registry: RoomRegistry,
+    assets: AssetLoader? = null,
 ) {
     install(WebSockets) {
         maxFrameSize = MAX_FRAME_BYTES
@@ -59,17 +70,45 @@ fun Application.roundtableModule(
 
     routing {
         get("/health") {
-            call.respond(HealthResponse(status = "ok", protocol = PROTOCOL_VERSION, roomId = config.roomId))
+            val first = registry.first()
+            call.respond(
+                HealthResponse(
+                    status = "ok",
+                    protocol = PROTOCOL_VERSION,
+                    roomId = first?.roomId ?: "",
+                    rooms = registry.size,
+                ),
+            )
         }
 
         get("/") {
-            // One host has one room, so the bare host address joins that room.
-            call.respondRedirect("/r/${config.roomId}")
+            val openRooms = registry.all()
+            when {
+                openRooms.size == 1 -> call.respondRedirect("/r/${openRooms.first().roomId}")
+                openRooms.size > 1 -> {
+                    val links = openRooms.joinToString("") { hub ->
+                        val id = escapeHtml(hub.roomId)
+                        "<li><a href=\"/r/$id\">Room $id</a></li>"
+                    }
+                    call.response.header(HttpHeaders.CacheControl, "no-store")
+                    call.respondText(
+                        "<!doctype html><meta charset=\"utf-8\"><title>Roundtable rooms</title>" +
+                            "<p>Choose a room:</p><ul>$links</ul>",
+                        ContentType.Text.Html,
+                    )
+                }
+                else -> call.respondText(
+                    "<!doctype html><meta charset=\"utf-8\"><title>No open rooms</title>" +
+                        "<p>No Roundtable rooms are open on this phone.</p>",
+                    ContentType.Text.Html,
+                    HttpStatusCode.NotFound,
+                )
+            }
         }
 
         get("/r/{roomId}") {
-            val requested = call.parameters["roomId"]
-            if (requested.isNullOrBlank() || !requested.equals(config.roomId, ignoreCase = true)) {
+            val hub = registry.find(call.parameters["roomId"])
+            if (hub == null) {
                 call.respondText(
                     "<!doctype html><meta charset=\"utf-8\"><title>Room not found</title>" +
                         "<p>This room is not hosted here.</p>",
@@ -83,8 +122,8 @@ fun Application.roundtableModule(
 
         // QR code for the guest join link, built from the address the host browser used.
         get("/qr/{roomId}") {
-            val requested = call.parameters["roomId"]
-            if (requested.isNullOrBlank() || !requested.equals(config.roomId, ignoreCase = true)) {
+            val hub = registry.find(call.parameters["roomId"])
+            if (hub == null) {
                 call.respond(HttpStatusCode.NotFound)
                 return@get
             }
@@ -93,7 +132,7 @@ fun Application.roundtableModule(
                 call.respond(HttpStatusCode.BadRequest)
                 return@get
             }
-            val png = qrPngBytes("http://$host/r/${config.roomId}")
+            val png = qrPngBytes("http://$host/r/${hub.roomId}")
             call.response.header(HttpHeaders.CacheControl, "no-store")
             call.response.header("X-Content-Type-Options", "nosniff")
             call.respondBytes(png, ContentType.Image.PNG, HttpStatusCode.OK)
@@ -115,11 +154,50 @@ fun Application.roundtableModule(
             call.respondBytes(bytes, contentTypeFor(path), HttpStatusCode.OK)
         }
 
+        // Favicon, web manifest and install icons live at the site root.
+        get("/{fileName}") {
+            val fileName = call.parameters["fileName"].orEmpty()
+            if (!isSafeAssetPath(fileName) || fileName.contains('/')) {
+                call.respond(HttpStatusCode.NotFound)
+                return@get
+            }
+            val bytes = assets?.load(fileName)
+            if (bytes == null) {
+                call.respond(HttpStatusCode.NotFound)
+                return@get
+            }
+            call.response.header(HttpHeaders.CacheControl, "public, max-age=3600")
+            call.response.header("X-Content-Type-Options", "nosniff")
+            call.respondBytes(bytes, contentTypeFor(fileName), HttpStatusCode.OK)
+        }
+
+        // Every room has its own socket. The room id is in the path.
+        webSocket("/ws/{roomId}") {
+            val hub = registry.find(call.parameters["roomId"])
+            if (hub == null) {
+                call.respond(HttpStatusCode.NotFound)
+                return@webSocket
+            }
+            hub.handle(this, call)
+        }
+
+        // Legacy single-room socket, kept for older clients and tests.
         webSocket("/ws") {
+            val hub = registry.first()
+            if (hub == null || registry.size != 1) {
+                call.respond(HttpStatusCode.NotFound)
+                return@webSocket
+            }
             hub.handle(this, call)
         }
     }
 }
+
+private fun escapeHtml(value: String): String = value
+    .replace("&", "&amp;")
+    .replace("<", "&lt;")
+    .replace(">", "&gt;")
+    .replace("\"", "&quot;")
 
 private suspend fun ApplicationCall.serveIndex(assets: AssetLoader?) {
     val bytes = assets?.load("index.html")
@@ -159,6 +237,7 @@ private fun contentTypeFor(path: String): ContentType = when (path.substringAfte
     "jpg", "jpeg" -> ContentType.Image.JPEG
     "ico" -> ContentType.parse("image/x-icon")
     "woff2" -> ContentType.parse("font/woff2")
+    "webmanifest" -> ContentType.parse("application/manifest+json")
     "txt" -> ContentType.Text.Plain
     else -> ContentType.Application.OctetStream
 }

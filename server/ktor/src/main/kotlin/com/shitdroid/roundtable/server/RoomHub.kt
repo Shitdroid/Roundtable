@@ -4,7 +4,8 @@ import com.shitdroid.roundtable.protocol.ClientMessage
 import com.shitdroid.roundtable.protocol.ErrorPayload
 import com.shitdroid.roundtable.protocol.GAME_LOVE_LETTER
 import com.shitdroid.roundtable.protocol.GAME_SECRET_NUMBER
-import com.shitdroid.roundtable.protocol.GuessPayload
+import com.shitdroid.roundtable.protocol.GAME_WEREWOLF
+import com.shitdroid.roundtable.protocol.GameCatalog
 import com.shitdroid.roundtable.protocol.GuessView
 import com.shitdroid.roundtable.protocol.HostAction
 import com.shitdroid.roundtable.protocol.JoinedPayload
@@ -13,8 +14,12 @@ import com.shitdroid.roundtable.protocol.MAX_SEATS
 import com.shitdroid.roundtable.protocol.MessageType
 import com.shitdroid.roundtable.protocol.PROTOCOL_VERSION
 import com.shitdroid.roundtable.protocol.PlayerView
+import com.shitdroid.roundtable.protocol.ScoreboardEntry
+import com.shitdroid.roundtable.protocol.ScoreboardView
 import com.shitdroid.roundtable.protocol.ServerMessage
 import com.shitdroid.roundtable.protocol.ViewPayload
+import com.shitdroid.roundtable.protocol.WerewolfView
+import com.shitdroid.roundtable.protocol.WwPhase
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.websocket.DefaultWebSocketServerSession
 import io.ktor.websocket.CloseReason
@@ -43,6 +48,15 @@ data class SeatSnapshot(
     val token: String,
     val guess: Int? = null,
     val connected: Boolean = false,
+    val playerId: String = "",
+    val isHost: Boolean = false,
+)
+
+@Serializable
+data class ScoreEntrySnapshot(
+    val playerId: String,
+    val name: String,
+    val wins: Map<String, Int> = emptyMap(),
 )
 
 @Serializable
@@ -57,10 +71,12 @@ data class RoomSnapshot(
     val seats: List<SeatSnapshot> = emptyList(),
     val game: String = GAME_SECRET_NUMBER,
     val loveLetter: LoveLetterSnapshot? = null,
+    val werewolf: WerewolfSnapshot? = null,
+    val scoreboard: List<ScoreEntrySnapshot> = emptyList(),
     val turnDeadlineAtMs: Long? = null,
 )
 
-/** Public host controls only. Never holds Love Letter hands, deck, peeks or hidden cards. */
+/** Public host controls only. Never holds Love Letter hands, Werewolf roles or hidden cards. */
 data class HostGameView(
     val roundState: String,
     val target: Int?,
@@ -68,6 +84,8 @@ data class HostGameView(
     val guesses: List<GuessView>,
     val winnerSeatId: String?,
     val game: String = GAME_SECRET_NUMBER,
+    val phaseLabel: String = "Lobby",
+    val inPlay: Boolean = false,
     val llPhase: String = LlPhase.LOBBY,
     val llRoundNumber: Int = 0,
     val llTokenTarget: Int = 7,
@@ -75,6 +93,13 @@ data class HostGameView(
     val llRoundWinnerSeatIds: List<String> = emptyList(),
     val llMatchWinnerSeatId: String? = null,
     val llActivePlayers: List<PlayerView> = emptyList(),
+    val wwPhase: String = WwPhase.LOBBY,
+    val wwRoundNumber: Int = 0,
+    val wwActivePlayers: List<PlayerView> = emptyList(),
+    val wwWinnerSeatIds: List<String> = emptyList(),
+    val hostSeatId: String? = null,
+    val hostName: String? = null,
+    val scoreRevision: Int = 0,
 )
 
 class RoomHub(
@@ -86,7 +111,7 @@ class RoomHub(
     private val timerScope: CoroutineScope? = null,
     private val random: Random = Random.Default,
 ) {
-    /** Secret shared with the host phone. The host browser tab sends it on join to get host controls. */
+    /** Secret shared with the connector phone. A join with it makes that seat the host. */
     val hostKey: String = UUID.randomUUID().toString().replace("-", "")
     private val json = Json {
         ignoreUnknownKeys = true
@@ -98,14 +123,23 @@ class RoomHub(
         val id: String,
         var name: String,
         var token: String,
+        val playerId: String,
         var session: DefaultWebSocketServerSession? = null,
         var connected: Boolean = false,
         var isHost: Boolean = false,
     )
 
+    private class ScoreEntry(
+        val playerId: String,
+        var name: String,
+        val wins: MutableMap<String, Int> = linkedMapOf(),
+    )
+
     private val seats = LinkedHashMap<String, Seat>()
+    private val scoreboard = LinkedHashMap<String, ScoreEntry>()
     private var revision = 0L
     private var nextSeatNumber = 0
+    private var scoreRevision = 0
 
     private var roundState = "LOBBY"
     private var target: Int? = null
@@ -114,6 +148,9 @@ class RoomHub(
 
     private var game = GAME_SECRET_NUMBER
     private var loveLetter = LoveLetterMatch()
+    private var werewolf = WerewolfMatch()
+    private var scoredLlMatchWinner: String? = null
+    private var scoredWwRound = 0
 
     private var activeTurnKey: String? = null
     private var turnDeadlineAtMs: Long? = null
@@ -123,7 +160,13 @@ class RoomHub(
     val players: StateFlow<List<PlayerView>> = _players.asStateFlow()
 
     private val _hostGame = MutableStateFlow(
-        HostGameView("LOBBY", null, emptyList(), emptyList(), null),
+        HostGameView(
+            roundState = "LOBBY",
+            target = null,
+            guessedSeatIds = emptyList(),
+            guesses = emptyList(),
+            winnerSeatId = null,
+        ),
     )
     val hostGame: StateFlow<HostGameView> = _hostGame.asStateFlow()
 
@@ -134,8 +177,9 @@ class RoomHub(
             roundState = snapshot.roundState
             target = snapshot.target
             winnerSeatId = snapshot.winnerSeatId
-            game = if (snapshot.game == GAME_LOVE_LETTER) GAME_LOVE_LETTER else GAME_SECRET_NUMBER
+            game = if (GameCatalog.isGame(snapshot.game)) snapshot.game else GameCatalog.defaultGame
             snapshot.loveLetter?.let { saved -> loveLetter.restore(saved) }
+            snapshot.werewolf?.let { saved -> werewolf.restore(saved) }
             if (game == GAME_LOVE_LETTER && loveLetter.phase == LlPhase.PLAYING && loveLetter.turnSeatId != null) {
                 activeTurnKey = turnKeyLocked()
                 turnDeadlineAtMs = snapshot.turnDeadlineAtMs ?: (clock() + turnMillis)
@@ -148,11 +192,25 @@ class RoomHub(
                     id = seatSnapshot.id,
                     name = seatSnapshot.name,
                     token = seatSnapshot.token,
+                    playerId = seatSnapshot.playerId.ifBlank { seatSnapshot.token },
                     session = null,
                     connected = false,
+                    isHost = seatSnapshot.isHost,
                 )
                 if (seatSnapshot.guess != null) guesses[seatSnapshot.id] = seatSnapshot.guess
             }
+            // Older snapshots did not save the host flag: the first seat becomes host.
+            if (seats.isNotEmpty() && seats.values.none { it.isHost }) {
+                (seats.values.firstOrNull { it.connected } ?: seats.values.first()).isHost = true
+            }
+            scoreboard.clear()
+            snapshot.scoreboard.forEach { entry ->
+                val key = entry.playerId.ifBlank { newToken() }
+                scoreboard[key] = ScoreEntry(key, entry.name, LinkedHashMap(entry.wins))
+            }
+            scoredLlMatchWinner = loveLetter.viewFor(null).matchWinnerSeatId
+            scoredWwRound = if (werewolf.phase == WwPhase.REVEALED) werewolf.viewFor(null).roundNumber else 0
+            scoreRevision = snapshot.scoreboard.size
             updateHostGameLocked()
             scheduleTurnTimerLocked()
         }
@@ -174,6 +232,8 @@ class RoomHub(
                     token = seat.token,
                     guess = guesses[seat.id],
                     connected = seat.connected,
+                    playerId = seat.playerId,
+                    isHost = seat.isHost,
                 )
             },
             game = game,
@@ -181,6 +241,14 @@ class RoomHub(
                 loveLetter.snapshot()
             } else {
                 null
+            },
+            werewolf = if (game == GAME_WEREWOLF || werewolf.phase != WwPhase.LOBBY) {
+                werewolf.snapshot()
+            } else {
+                null
+            },
+            scoreboard = scoreboard.values.map { entry ->
+                ScoreEntrySnapshot(entry.playerId, entry.name, entry.wins.toMap())
             },
             turnDeadlineAtMs = if (game == GAME_LOVE_LETTER && loveLetter.phase == LlPhase.PLAYING) {
                 turnDeadlineAtMs
@@ -238,6 +306,7 @@ class RoomHub(
                         var outcomeSeatId: String? = null
                         var outcomeToken: String? = null
                         var outcomeName: String? = null
+                        var outcomePlayerId: String? = null
                         var replacedSession: DefaultWebSocketServerSession? = null
                         var roomFull = false
 
@@ -248,6 +317,7 @@ class RoomHub(
                             } else {
                                 null
                             }
+                            val wantsHost = join.hostKey != null && join.hostKey == hostKey
                             if (existing != null) {
                                 if (existing.connected && existing.session != null && existing.session !== session) {
                                     replacedSession = existing.session
@@ -255,23 +325,39 @@ class RoomHub(
                                 existing.session = session
                                 existing.connected = true
                                 existing.name = name
-                                if (join.hostKey != null) existing.isHost = join.hostKey == hostKey
+                                // The first player in a room is its host. A valid
+                                // connector key claims the host role for the play room.
+                                if (wantsHost || seats.values.none { it.isHost }) {
+                                    claimHostLocked(existing.id)
+                                }
+                                upsertScoreboardNameLocked(existing.playerId, name)
                                 outcomeSeatId = existing.id
                                 outcomeToken = existing.token
                                 outcomeName = existing.name
+                                outcomePlayerId = existing.playerId
                                 _players.value = connectedPlayersLocked()
+                                updateHostGameLocked()
                             } else {
                                 if (connectedCountLocked() >= maxSeats) {
                                     roomFull = true
                                 } else {
                                     val id = "s${++nextSeatNumber}"
                                     val newToken = newToken()
-                                    val isHost = join.hostKey != null && join.hostKey == hostKey
-                                    seats[id] = Seat(id, name, newToken, session, true, isHost)
+                                    val newPlayerId = sanitizePlayerId(join.playerId)
+                                        ?: join.playerId?.takeIf { it.isNotBlank() && it.length <= 64 }
+                                        ?: newToken
+                                    val isHost = wantsHost || seats.values.none { it.isHost }
+                                    if (isHost) {
+                                        seats.values.forEach { it.isHost = false }
+                                    }
+                                    seats[id] = Seat(id, name, newToken, newPlayerId, session, true, isHost)
+                                    upsertScoreboardNameLocked(newPlayerId, name)
                                     outcomeSeatId = id
                                     outcomeToken = newToken
                                     outcomeName = name
+                                    outcomePlayerId = newPlayerId
                                     _players.value = connectedPlayersLocked()
+                                    updateHostGameLocked()
                                 }
                             }
                         }
@@ -287,7 +373,13 @@ class RoomHub(
                             ServerMessage(
                                 type = MessageType.JOINED,
                                 requestId = message.requestId,
-                                joined = JoinedPayload(joinedId, outcomeName ?: name, roomId, outcomeToken ?: ""),
+                                joined = JoinedPayload(
+                                    seatId = joinedId,
+                                    displayName = outcomeName ?: name,
+                                    roomId = roomId,
+                                    token = outcomeToken ?: "",
+                                    playerId = outcomePlayerId ?: "",
+                                ),
                             ),
                         )
                         val oldSession = replacedSession
@@ -315,6 +407,29 @@ class RoomHub(
                     }
 
                     MessageType.HEARTBEAT -> sendView(session, seatId)
+
+                    MessageType.RENAME -> {
+                        val id = seatId ?: continue
+                        val newName = sanitizeName(message.rename?.name.orEmpty())
+                        if (newName == null) {
+                            sendError(
+                                session,
+                                message.requestId,
+                                "BAD_NAME",
+                                "Enter a name with 1 to $MAX_NAME_LENGTH characters.",
+                            )
+                            continue
+                        }
+                        val renamed = mutex.withLock {
+                            val seat = seats[id] ?: return@withLock false
+                            seat.name = newName
+                            upsertScoreboardNameLocked(seat.playerId, newName)
+                            _players.value = connectedPlayersLocked()
+                            updateHostGameLocked()
+                            true
+                        }
+                        if (renamed) broadcastView()
+                    }
 
                     MessageType.GUESS -> {
                         val id = seatId ?: continue
@@ -367,6 +482,20 @@ class RoomHub(
                         }
                     }
 
+                    MessageType.WW_ACTION -> {
+                        val id = seatId ?: continue
+                        actWerewolf(session, message.requestId, id) { seat ->
+                            werewolf.submitAction(seat, message.wwAction?.targets.orEmpty())
+                        }
+                    }
+
+                    MessageType.WW_VOTE -> {
+                        val id = seatId ?: continue
+                        actWerewolf(session, message.requestId, id) { seat ->
+                            werewolf.vote(seat, message.wwVote?.targetSeatId)
+                        }
+                    }
+
                     MessageType.KICK -> {
                         val id = seatId ?: continue
                         val targetId = message.kick?.seatId
@@ -399,8 +528,9 @@ class RoomHub(
                         when (payload.action) {
                             HostAction.SELECT_GAME -> {
                                 val nextGame = payload.game
-                                if (nextGame != GAME_SECRET_NUMBER && nextGame != GAME_LOVE_LETTER) {
-                                    sendError(session, message.requestId, "BAD_ACTION", "Choose Secret Number or Love Letter.")
+                                if (nextGame == null || !GameCatalog.isGame(nextGame)) {
+                                    val names = GameCatalog.all.joinToString(", ") { it.name }
+                                    sendError(session, message.requestId, "BAD_ACTION", "Choose one of these games: $names.")
                                 } else {
                                     selectGame(nextGame)
                                 }
@@ -411,6 +541,16 @@ class RoomHub(
                             HostAction.START_LL_MATCH -> startLoveLetterMatch()
                             HostAction.NEXT_LL_ROUND -> nextLoveLetterRound()
                             HostAction.NEW_LL_MATCH -> newLoveLetterMatch()
+                            HostAction.SET_WW_DECK -> setWerewolfDeck(
+                                payload.wwDeck?.roles.orEmpty(),
+                                payload.wwDeck?.centerCount ?: 0,
+                            )
+                            HostAction.RESET_WW_DECK -> resetWerewolfDeck()
+                            HostAction.START_WW_MATCH -> startWerewolfMatch()
+                            HostAction.START_WW_VOTE -> startWerewolfVote()
+                            HostAction.FINISH_WW_VOTE -> finishWerewolfVote()
+                            HostAction.NEW_WW_MATCH -> newWerewolfMatch()
+                            HostAction.RESET_SCOREBOARD -> resetScoreboard()
                             else -> sendError(session, message.requestId, "BAD_ACTION", "Unknown host action.")
                         }
                     }
@@ -426,13 +566,43 @@ class RoomHub(
         }
     }
 
+    private suspend fun actWerewolf(
+        session: DefaultWebSocketServerSession,
+        requestId: String?,
+        seatId: String,
+        action: (String) -> String?,
+    ) {
+        var moveError: String? = null
+        val accepted = mutex.withLock {
+            if (game != GAME_WEREWOLF) {
+                moveError = "Werewolf is not the current game."
+                return@withLock false
+            }
+            val error = action(seatId)
+            if (error != null) {
+                moveError = error
+                return@withLock false
+            }
+            updateHostGameLocked()
+            true
+        }
+        if (accepted) {
+            broadcastView()
+        } else {
+            sendError(session, requestId, "BAD_MOVE", moveError ?: "You cannot do that now.")
+        }
+    }
+
     /** Switches the lobby game. Allowed only between matches or rounds. */
     suspend fun selectGame(newGame: String) {
-        if (newGame != GAME_SECRET_NUMBER && newGame != GAME_LOVE_LETTER) return
+        if (!GameCatalog.isGame(newGame)) return
         val changed = mutex.withLock {
             if (game == newGame) return@withLock false
             if (roundState != "LOBBY") return@withLock false
             if (loveLetter.phase != LlPhase.LOBBY && loveLetter.phase != LlPhase.MATCH_OVER) {
+                return@withLock false
+            }
+            if (werewolf.phase != WwPhase.LOBBY && werewolf.phase != WwPhase.REVEALED) {
                 return@withLock false
             }
             game = newGame
@@ -440,6 +610,9 @@ class RoomHub(
             guesses.clear()
             winnerSeatId = null
             loveLetter = LoveLetterMatch()
+            werewolf = WerewolfMatch()
+            scoredLlMatchWinner = null
+            scoredWwRound = 0
             updateHostGameLocked()
             scheduleTurnTimerLocked()
             true
@@ -466,6 +639,7 @@ class RoomHub(
             if (roundState != "GUESSING") return@withLock false
             roundState = "REVEALED"
             winnerSeatId = computeWinner()
+            winnerSeatId?.let { addWinLocked(it, GAME_SECRET_NUMBER) }
             updateHostGameLocked()
             true
         }
@@ -513,6 +687,7 @@ class RoomHub(
             if (game != GAME_LOVE_LETTER) return@withLock false
             if (loveLetter.phase == LlPhase.LOBBY) return@withLock false
             loveLetter.resetToLobby()
+            scoredLlMatchWinner = null
             updateHostGameLocked()
             scheduleTurnTimerLocked()
             true
@@ -520,10 +695,83 @@ class RoomHub(
         if (reset) broadcastView()
     }
 
+    suspend fun setWerewolfDeck(roles: List<String>, centerCount: Int) {
+        val changed = mutex.withLock {
+            if (game != GAME_WEREWOLF) return@withLock false
+            if (!werewolf.setDeck(roles, centerCount)) return@withLock false
+            updateHostGameLocked()
+            true
+        }
+        if (changed) broadcastView()
+    }
+
+    suspend fun resetWerewolfDeck() {
+        val changed = mutex.withLock {
+            if (game != GAME_WEREWOLF) return@withLock false
+            werewolf.clearDeckChoice()
+            updateHostGameLocked()
+            true
+        }
+        if (changed) broadcastView()
+    }
+
+    suspend fun startWerewolfMatch() {
+        val started = mutex.withLock {
+            if (game != GAME_WEREWOLF) return@withLock false
+            val connected = seats.values.filter { it.connected }.map { it.id }
+            if (!werewolf.startMatch(connected)) return@withLock false
+            updateHostGameLocked()
+            true
+        }
+        if (started) broadcastView()
+    }
+
+    suspend fun startWerewolfVote() {
+        val started = mutex.withLock {
+            if (game != GAME_WEREWOLF) return@withLock false
+            if (!werewolf.startVote()) return@withLock false
+            updateHostGameLocked()
+            true
+        }
+        if (started) broadcastView()
+    }
+
+    suspend fun finishWerewolfVote() {
+        val finished = mutex.withLock {
+            if (game != GAME_WEREWOLF) return@withLock false
+            if (!werewolf.finishVote()) return@withLock false
+            updateHostGameLocked()
+            true
+        }
+        if (finished) broadcastView()
+    }
+
+    suspend fun newWerewolfMatch() {
+        val reset = mutex.withLock {
+            if (game != GAME_WEREWOLF) return@withLock false
+            if (werewolf.phase == WwPhase.LOBBY) return@withLock false
+            werewolf.resetToLobby()
+            scoredWwRound = 0
+            updateHostGameLocked()
+            true
+        }
+        if (reset) broadcastView()
+    }
+
+    suspend fun resetScoreboard() {
+        val cleared = mutex.withLock {
+            scoreboard.clear()
+            scoreRevision += 1
+            updateHostGameLocked()
+            true
+        }
+        if (cleared) broadcastView()
+    }
+
     /**
-     * Removes a player. [byHostSeatId] is null when the Android host app calls
-     * this; otherwise that seat must be the host browser seat. Blocked during a
-     * round. Returns null on success or a player-facing error message.
+     * Removes a player. [byHostSeatId] is null when the connector calls this;
+     * otherwise that seat must be the room host. Blocked during an active
+     * round or match. Returns null on success or a player-facing message.
      */
     suspend fun kickSeat(targetSeatId: String, byHostSeatId: String? = null): String? {
         var error: String? = null
@@ -546,9 +794,12 @@ class RoomHub(
                 return@withLock false
             }
             sessionToClose = target.session
+            val wasHost = target.isHost
             seats.remove(targetSeatId)
             guesses.remove(targetSeatId)
             if (game == GAME_LOVE_LETTER) loveLetter.removeSeat(targetSeatId)
+            if (game == GAME_WEREWOLF) werewolf.removeSeat(targetSeatId)
+            if (wasHost) promoteHostLocked()
             _players.value = connectedPlayersLocked()
             updateHostGameLocked()
             scheduleTurnTimerLocked()
@@ -566,7 +817,39 @@ class RoomHub(
 
     private fun inActiveRoundLocked(): Boolean =
         (game == GAME_SECRET_NUMBER && roundState == "GUESSING") ||
-            (game == GAME_LOVE_LETTER && loveLetter.phase == LlPhase.PLAYING)
+            (game == GAME_LOVE_LETTER && loveLetter.phase == LlPhase.PLAYING) ||
+            (game == GAME_WEREWOLF &&
+                werewolf.phase != WwPhase.LOBBY &&
+                werewolf.phase != WwPhase.REVEALED)
+
+    /** Gives the host role to [seatId] and removes it from every other seat. */
+    private fun claimHostLocked(seatId: String) {
+        seats.values.forEach { it.isHost = it.id == seatId }
+    }
+
+    /** After the host leaves, the next connected seat (or first seat) becomes host. */
+    private fun promoteHostLocked() {
+        if (seats.values.any { it.isHost }) return
+        val next = seats.values.firstOrNull { it.connected } ?: seats.values.firstOrNull()
+        if (next != null) next.isHost = true
+    }
+
+    private fun upsertScoreboardNameLocked(playerId: String, name: String) {
+        val entry = scoreboard[playerId]
+        if (entry == null) {
+            scoreboard[playerId] = ScoreEntry(playerId, name)
+        } else {
+            entry.name = name
+        }
+    }
+
+    private fun addWinLocked(seatId: String, gameId: String) {
+        val seat = seats[seatId] ?: return
+        val entry = scoreboard.getOrPut(seat.playerId) { ScoreEntry(seat.playerId, seat.name) }
+        entry.name = seat.name
+        entry.wins[gameId] = (entry.wins[gameId] ?: 0) + 1
+        scoreRevision += 1
+    }
 
     private fun turnKeyLocked(): String? {
         if (game != GAME_LOVE_LETTER || loveLetter.phase != LlPhase.PLAYING) return null
@@ -627,8 +910,27 @@ class RoomHub(
     private fun updateHostGameLocked() {
         // The host phone is not trusted with secrets during a round. It learns
         // the target, the guess values and the winner only after the reveal.
+        val connected = seats.values.filter { it.connected }.map { it.id }
+        werewolf.skipUnavailable(connected.toSet())
+        if (werewolf.phase == WwPhase.LOBBY) werewolf.ensureDefaultDeck(connected.size)
         val revealed = roundState == "REVEALED"
         val publicLoveLetter = loveLetter.viewFor(null)
+        val publicWerewolf = werewolf.viewFor(null)
+        val llWinner = publicLoveLetter.matchWinnerSeatId
+        if (llWinner == null) {
+            scoredLlMatchWinner = null
+        } else if (llWinner != scoredLlMatchWinner) {
+            addWinLocked(llWinner, GAME_LOVE_LETTER)
+            scoredLlMatchWinner = llWinner
+        }
+        if (publicWerewolf.phase == WwPhase.LOBBY) {
+            scoredWwRound = 0
+        } else if (publicWerewolf.phase == WwPhase.REVEALED && publicWerewolf.roundNumber != scoredWwRound) {
+            publicWerewolf.winnerSeatIds.forEach { addWinLocked(it, GAME_WEREWOLF) }
+            scoredWwRound = publicWerewolf.roundNumber
+        }
+        val hostSeat = seats.values.firstOrNull { it.isHost }
+        val (phaseLabel, inPlay) = hostPhaseLocked()
         _hostGame.value = HostGameView(
             roundState = roundState,
             target = if (revealed) target else null,
@@ -643,6 +945,8 @@ class RoomHub(
             },
             winnerSeatId = if (revealed) winnerSeatId else null,
             game = game,
+            phaseLabel = phaseLabel,
+            inPlay = inPlay,
             llPhase = publicLoveLetter.phase,
             llRoundNumber = publicLoveLetter.roundNumber,
             llTokenTarget = publicLoveLetter.tokenTarget,
@@ -652,7 +956,39 @@ class RoomHub(
             llActivePlayers = publicLoveLetter.activeSeatIds.mapNotNull { seatId ->
                 seats[seatId]?.let { PlayerView(it.id, it.name) }
             },
+            wwPhase = publicWerewolf.phase,
+            wwRoundNumber = publicWerewolf.roundNumber,
+            wwActivePlayers = publicWerewolf.activeSeatIds.mapNotNull { seatId ->
+                seats[seatId]?.let { PlayerView(it.id, it.name) }
+            },
+            wwWinnerSeatIds = publicWerewolf.winnerSeatIds,
+            hostSeatId = hostSeat?.id,
+            hostName = hostSeat?.name,
+            scoreRevision = scoreRevision,
         )
+    }
+
+    /** Short phase text and play state for the connector phone. It never includes secrets. */
+    private fun hostPhaseLocked(): Pair<String, Boolean> = when (game) {
+        GAME_LOVE_LETTER -> when (loveLetter.phase) {
+            LlPhase.PLAYING -> "Round ${loveLetter.roundNumber} in play" to true
+            LlPhase.ROUND_OVER -> "Round ${loveLetter.roundNumber} over" to false
+            LlPhase.MATCH_OVER -> "Match over" to false
+            else -> "Lobby" to false
+        }
+        GAME_WEREWOLF -> when (werewolf.phase) {
+            WwPhase.NIGHT -> "Night" to true
+            WwPhase.DISCUSSION -> "Discussion" to true
+            WwPhase.VOTE -> "Vote" to true
+            WwPhase.REVEALED -> "Revealed" to false
+            else -> "Lobby" to false
+        }
+        GAME_SECRET_NUMBER -> when (roundState) {
+            "GUESSING" -> "Guessing" to true
+            "REVEALED" -> "Revealed" to false
+            else -> "Lobby" to false
+        }
+        else -> "Lobby" to false
     }
 
     private fun connectedPlayersLocked(): List<PlayerView> =
@@ -697,6 +1033,7 @@ class RoomHub(
             maxSeats = maxSeats,
             players = connectedPlayersLocked(),
             roundState = roundState,
+            games = GameCatalog.all,
             guessedSeatIds = guesses.keys.toList(),
             target = publicTarget,
             guesses = publicGuesses,
@@ -718,6 +1055,24 @@ class RoomHub(
             } else {
                 null
             },
+            werewolf = if (game == GAME_WEREWOLF) {
+                val base = werewolf.viewFor(viewerSeatId)
+                val namedSeats = if (base.activeSeatIds.isEmpty()) {
+                    connectedPlayersLocked().map { it.seatId }
+                } else {
+                    base.activeSeatIds
+                }
+                base.copy(
+                    seatNames = namedSeats.associateWith { seats[it]?.name ?: "Player" },
+                )
+            } else {
+                null
+            },
+            scoreboard = ScoreboardView(
+                entries = scoreboard.values
+                    .map { entry -> ScoreboardEntry(entry.playerId, entry.name, entry.wins.toMap()) }
+                    .sortedWith(compareByDescending<ScoreboardEntry> { entry -> entry.wins.values.sum() }.thenBy { it.name.lowercase() }),
+            ),
             youAreHost = viewerSeatId != null && seats[viewerSeatId]?.isHost == true,
         )
     }
@@ -726,9 +1081,12 @@ class RoomHub(
         val removed = mutex.withLock {
             val seat = seats[seatId]
             if (seat != null && seat.session === session) {
+                val wasHost = seat.isHost
                 seats.remove(seatId)
                 guesses.remove(seatId)
                 if (game == GAME_LOVE_LETTER) loveLetter.removeSeat(seatId)
+                if (game == GAME_WEREWOLF) werewolf.removeSeat(seatId)
+                if (wasHost) promoteHostLocked()
                 _players.value = connectedPlayersLocked()
                 scheduleTurnTimerLocked()
                 updateHostGameLocked()
@@ -747,6 +1105,8 @@ class RoomHub(
                 seat.connected = false
                 seat.session = null
                 _players.value = connectedPlayersLocked()
+                scheduleTurnTimerLocked()
+                updateHostGameLocked()
                 true
             } else {
                 false
@@ -781,6 +1141,12 @@ class RoomHub(
             .trim()
             .replace(Regex("\\s+"), " ")
         return cleaned.takeIf { it.isNotEmpty() }?.take(MAX_NAME_LENGTH)
+    }
+
+    private fun sanitizePlayerId(raw: String?): String? {
+        if (raw == null || raw.length !in 8..64) return null
+        if (!raw.all { it.isLetterOrDigit() || it == '-' || it == '_' }) return null
+        return raw
     }
 
     private fun isSameOrigin(call: ApplicationCall): Boolean {

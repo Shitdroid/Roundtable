@@ -10,11 +10,9 @@ import android.content.Intent
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
-
 import com.shitdroid.roundtable.protocol.DEFAULT_PORT
-import com.shitdroid.roundtable.protocol.PlayerView
-import com.shitdroid.roundtable.server.RoomConfig
 import com.shitdroid.roundtable.server.RoomHub
+import com.shitdroid.roundtable.server.RoomRegistry
 import com.shitdroid.roundtable.server.RoomSnapshot
 import com.shitdroid.roundtable.server.roundtableModule
 import io.ktor.server.cio.CIO
@@ -29,13 +27,20 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 
+/**
+ * Keeps one local server open for every room. Rooms can be added and closed
+ * while the server runs. The service never runs game rules itself: the first
+ * player in each room hosts it from a browser.
+ */
 class HostService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val registry = RoomRegistry()
+    private val lock = Any()
+    private val hubs = LinkedHashMap<String, RoomHub>()
+    private val roomJobs = mutableMapOf<String, List<Job>>()
     private var server: EmbeddedServer<*, *>? = null
-    private var playersJob: Job? = null
-    private var gameJob: Job? = null
-    private var hub: RoomHub? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var notificationPosted = false
 
     override fun onCreate() {
         super.onCreate()
@@ -51,10 +56,7 @@ class HostService : Service() {
                 stopSelf()
                 return START_NOT_STICKY
             }
-            else -> {
-                // Restarted by the system after a crash: reopen the last room.
-                startHosting()
-            }
+            else -> startHosting()
         }
         return START_STICKY
     }
@@ -68,133 +70,162 @@ class HostService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    fun selectGame(game: String) {
-        val currentHub = hub ?: return
-        scope.launch { currentHub.selectGame(game) }
+    /** Creates a new empty room and adds it to the running server. */
+    fun createRoom() {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        synchronized(lock) {
+            if (server == null && hubs.isEmpty()) return
+            var roomId = randomRoomId()
+            while (registry.find(roomId) != null || hubs.containsKey(roomId)) {
+                roomId = randomRoomId()
+            }
+            addHubLocked(roomId, prefs)
+            saveRoomIdsLocked(prefs)
+        }
+        publishRooms()
     }
 
-    fun startRound() {
-        val currentHub = hub ?: return
-        scope.launch { currentHub.startRound() }
-    }
-
-    fun revealRound() {
-        val currentHub = hub ?: return
-        scope.launch { currentHub.revealRound() }
-    }
-
-    fun newRound() {
-        val currentHub = hub ?: return
-        scope.launch { currentHub.newRound() }
-    }
-
-    fun startLoveLetterMatch() {
-        val currentHub = hub ?: return
-        scope.launch { currentHub.startLoveLetterMatch() }
-    }
-
-    fun nextLoveLetterRound() {
-        val currentHub = hub ?: return
-        scope.launch { currentHub.nextLoveLetterRound() }
-    }
-
-    fun newLoveLetterMatch() {
-        val currentHub = hub ?: return
-        scope.launch { currentHub.newLoveLetterMatch() }
-    }
-
-    fun kickPlayer(seatId: String) {
-        val currentHub = hub ?: return
-        scope.launch { currentHub.kickSeat(seatId) }
+    /** Closes one room and drops its snapshot. Other rooms stay open. */
+    fun closeRoom(roomId: String) {
+        val key = roomId.uppercase()
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        synchronized(lock) {
+            roomJobs.remove(key)?.forEach { it.cancel() }
+            hubs.remove(key)
+            registry.remove(key)
+            prefs.edit().remove(snapshotKey(key)).apply()
+            saveRoomIdsLocked(prefs)
+        }
+        publishRooms()
     }
 
     private fun startHosting() {
-        if (server != null || hub != null) return
+        if (server != null) return
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val roomId = prefs.getString(KEY_LAST_ROOM, null) ?: randomRoomId()
-        prefs.edit().putString(KEY_LAST_ROOM, roomId).apply()
-        val snapshotJson = prefs.getString(KEY_SNAPSHOT, null)
-        val snapshot = snapshotJson?.let { raw ->
-            runCatching { Json.decodeFromString(RoomSnapshot.serializer(), raw) }.getOrNull()
-        }?.takeIf { it.roomId == roomId }
-        val newHub = RoomHub(roomId, snapshot = snapshot, timerScope = scope)
-        hub = newHub
-        val addresses = NetworkUtils.localIpv4Addresses()
+        val savedIds = prefs.getString(KEY_ROOM_IDS, null)
+            ?.split(",")
+            ?.map { it.trim().uppercase() }
+            ?.filter { it.isNotBlank() }
+            ?.distinct()
+            .orEmpty()
+        val legacyRoom = prefs.getString(KEY_LAST_ROOM, null)?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
+        val roomIds = if (savedIds.isNotEmpty()) savedIds else listOf(legacyRoom ?: randomRoomId())
+        synchronized(lock) {
+            roomIds.forEach { roomId -> addHubLocked(roomId, prefs) }
+            if (legacyRoom != null) prefs.edit().putString(KEY_LAST_ROOM, legacyRoom).apply()
+            saveRoomIdsLocked(prefs)
+        }
+        val rooms = currentRooms()
         HostSession.setState(
             HostUiState.Hosting(
-                roomId = roomId,
                 port = DEFAULT_PORT,
-                addresses = addresses,
-                players = emptyList(),
-                hostKey = newHub.hostKey,
+                addresses = NetworkUtils.localIpv4Addresses(),
+                rooms = rooms,
             ),
         )
-        playersJob = scope.launch {
-            newHub.players.collect { players ->
-                val current = HostSession.state.value
-                if (current is HostUiState.Hosting) {
-                    HostSession.setState(current.copy(players = players))
-                }
-                saveSnapshot(newHub, prefs)
-            }
-        }
-        gameJob = scope.launch {
-            newHub.hostGame.collect { game ->
-                val current = HostSession.state.value
-                if (current is HostUiState.Hosting) {
-                    HostSession.setState(
-                        current.copy(
-                            roundState = game.roundState,
-                            target = game.target,
-                            guessedCount = game.guessedSeatIds.size,
-                            guesses = game.guesses,
-                            winnerSeatId = game.winnerSeatId,
-                            game = game.game,
-                            llPhase = game.llPhase,
-                            llRoundNumber = game.llRoundNumber,
-                            llTokenTarget = game.llTokenTarget,
-                            llTokens = game.llTokens,
-                            llRoundWinnerSeatIds = game.llRoundWinnerSeatIds,
-                            llMatchWinnerSeatId = game.llMatchWinnerSeatId,
-                            llActivePlayers = game.llActivePlayers,
-                        ),
-                    )
-                }
-                saveSnapshot(newHub, prefs)
-            }
-        }
         // Foreground notification must be posted within 5 seconds of startForegroundService.
-        startForeground(NOTIFICATION_ID, buildNotification(roomId))
+        startForeground(NOTIFICATION_ID, buildNotification(rooms))
+        notificationPosted = true
         acquireWakeLock()
         scope.launch {
             try {
                 val appContext = applicationContext
                 val started = embeddedServer(CIO, port = DEFAULT_PORT, host = "0.0.0.0") {
                     roundtableModule(
-                        config = RoomConfig(roomId = roomId),
+                        registry = registry,
                         assets = AndroidAssetLoader(appContext),
-                        hub = newHub,
                     )
                 }.start(wait = false)
                 server = started
             } catch (error: Exception) {
-                HostSession.setState(HostUiState.Failed(error.message ?: "Could not start the host server."))
+                HostSession.setState(HostUiState.Failed(error.message ?: "Could not start the connector server."))
                 stopSelf()
             }
         }
     }
 
+    /** Must be called while holding [lock]. Loads the snapshot and starts watching the room. */
+    private fun addHubLocked(roomId: String, prefs: android.content.SharedPreferences) {
+        if (hubs.containsKey(roomId)) return
+        val snapshot = loadSnapshot(prefs, roomId)
+        val newHub = RoomHub(roomId, snapshot = snapshot, timerScope = scope)
+        hubs[roomId] = newHub
+        registry.add(newHub)
+        val jobs = listOf(
+            scope.launch {
+                newHub.players.collect {
+                    publishRooms()
+                    saveSnapshot(roomId, newHub, prefs)
+                }
+            },
+            scope.launch {
+                newHub.hostGame.collect {
+                    publishRooms()
+                    saveSnapshot(roomId, newHub, prefs)
+                }
+            },
+        )
+        roomJobs[roomId] = jobs
+    }
+
+    private fun loadSnapshot(prefs: android.content.SharedPreferences, roomId: String): RoomSnapshot? {
+        val raw = prefs.getString(snapshotKey(roomId), null)
+            ?: if (prefs.getString(KEY_LAST_ROOM, null)?.uppercase() == roomId) {
+                prefs.getString(KEY_SNAPSHOT, null)
+            } else {
+                null
+            }
+        return raw?.let { value ->
+            runCatching { Json.decodeFromString(RoomSnapshot.serializer(), value) }.getOrNull()
+        }?.takeIf { it.roomId == roomId }
+    }
+
+    private fun saveRoomIdsLocked(prefs: android.content.SharedPreferences) {
+        prefs.edit().putString(KEY_ROOM_IDS, hubs.keys.joinToString(",")).apply()
+    }
+
+    private fun publishRooms() {
+        val rooms = currentRooms()
+        HostSession.updateRooms(rooms)
+        if (notificationPosted) {
+            runCatching {
+                val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                manager.notify(NOTIFICATION_ID, buildNotification(rooms))
+            }
+        }
+    }
+
+    private fun currentRooms(): List<HostRoom> = synchronized(lock) {
+        hubs.values.map { hub -> toHostRoom(hub) }
+    }
+
+    private fun toHostRoom(hub: RoomHub): HostRoom {
+        val game = hub.hostGame.value
+        return HostRoom(
+            roomId = hub.roomId,
+            players = hub.players.value,
+            hostName = game.hostName,
+            game = game.game,
+            phaseLabel = game.phaseLabel,
+            inPlay = game.inPlay,
+            hostKey = hub.hostKey,
+        )
+    }
+
     private fun stopHosting() {
-        playersJob?.cancel()
-        playersJob = null
-        gameJob?.cancel()
-        gameJob = null
+        synchronized(lock) {
+            roomJobs.values.flatten().forEach { it.cancel() }
+            roomJobs.clear()
+            val openRooms = hubs.values.toList()
+            hubs.clear()
+            openRooms.forEach { registry.remove(it.roomId) }
+        }
         val current = server
         server = null
         if (current != null) {
             scope.launch { runCatching { current.stop(500, 1500) } }
         }
-        hub = null
+        notificationPosted = false
         releaseWakeLock()
         HostSession.setState(HostUiState.Idle)
     }
@@ -220,14 +251,14 @@ class HostService : Service() {
                 CHANNEL_ID,
                 "Roundtable hosting",
                 NotificationManager.IMPORTANCE_LOW,
-            ).apply { description = "Shown while this phone hosts a room." }
+            ).apply { description = "Shown while this phone hosts rooms." }
             manager.createNotificationChannel(channel)
         }
     }
 
-    private fun buildNotification(roomId: String): Notification {
+    private fun buildNotification(rooms: List<HostRoom>): Notification {
         // Stopping hosting asks for confirmation in the app, so the notification
-        // action opens that dialog instead of stopping the room straight away.
+        // action opens that dialog instead of stopping the rooms straight away.
         val stopIntent = Intent(this, MainActivity::class.java).apply {
             action = MainActivity.ACTION_CONFIRM_STOP
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -238,24 +269,44 @@ class HostService : Service() {
             stopIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val openPending = PendingIntent.getActivity(
+            this,
+            1,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val title = if (rooms.size == 1) "Room ${rooms.first().roomId}" else "Roundtable connector"
+        val text = when (rooms.size) {
+            0 -> "No rooms are open on port $DEFAULT_PORT."
+            1 -> "Hosting on port $DEFAULT_PORT. The first player to join is the host."
+            else -> "${rooms.size} rooms open: ${rooms.joinToString(", ") { it.roomId }}. Tap to manage rooms."
+        }
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, CHANNEL_ID)
         } else {
             Notification.Builder(this)
         }
         return builder
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("Room $roomId")
-            .setContentText("Hosting on port $DEFAULT_PORT. Guests join on the same Wi-Fi.")
+            .setSmallIcon(R.drawable.ic_stat_roundtable)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setContentIntent(openPending)
             .setOngoing(true)
             .addAction(android.R.drawable.ic_delete, "Stop hosting", stopPending)
             .build()
     }
 
-    private suspend fun saveSnapshot(hub: RoomHub, prefs: android.content.SharedPreferences) {
+    private suspend fun saveSnapshot(
+        roomId: String,
+        hub: RoomHub,
+        prefs: android.content.SharedPreferences,
+    ) {
         val snapshot = hub.snapshot()
         val raw = Json.encodeToString(RoomSnapshot.serializer(), snapshot)
-        prefs.edit().putString(KEY_SNAPSHOT, raw).apply()
+        prefs.edit().putString(snapshotKey(roomId), raw).apply()
     }
 
     private fun randomRoomId(): String {
@@ -271,7 +322,10 @@ class HostService : Service() {
         const val CHANNEL_ID = "roundtable_host"
         const val NOTIFICATION_ID = 1
         const val PREFS_NAME = "roundtable_host"
+        const val KEY_ROOM_IDS = "room_ids"
         const val KEY_LAST_ROOM = "last_room_id"
         const val KEY_SNAPSHOT = "room_snapshot"
+
+        private fun snapshotKey(roomId: String): String = "snapshot_$roomId"
     }
 }
