@@ -632,6 +632,42 @@ export function PlayersDrawer({
   )
 }
 
+const HOW_TO_PLAY: Record<GameId, string[]> = {
+  SECRET_NUMBER: [
+    'The host starts a round. A secret number from 1 to 100 is chosen, and nobody sees it yet.',
+    'Move the slider or tap − and + to pick your guess. Tap Guess to send it.',
+    'Your guess is locked. Wait for the reveal.',
+    'When the host reveals the number, the closest guess wins the round.',
+  ],
+  LOVE_LETTER: [
+    'Each player holds one card. On your turn you draw a second card and play one of the two.',
+    'The banner at the top of the game shows what to do now. Tap a card to lift it and read its rule.',
+    'If the card needs a target or a guess, choose it in the panel. Then tap Play. The card moves to the center table and the result shows there.',
+    'The round ends when only one player is left, or when the deck runs out. The round winner gains one token.',
+    'The first player to reach the token target wins the match.',
+  ],
+  WEREWOLF: [
+    'Look at your role card at the start of the night. Do not show your screen to others.',
+    'At night, do the action on your screen when your turn comes. Wait quietly at other times.',
+    'Day breaks. Talk with the table. You may say anything, including what you saw.',
+    'Vote for a player or vote to skip. When every player has voted, the votes are revealed.',
+    'Read the result. It shows who won and why.',
+  ],
+}
+
+function HowToPlay({ game }: { game: GameId }) {
+  return (
+    <section className="guide-section how-to-play">
+      <h3>How to play</h3>
+      <ol className="guide-list">
+        {HOW_TO_PLAY[game].map((step, index) => (
+          <li key={index}>{step}</li>
+        ))}
+      </ol>
+    </section>
+  )
+}
+
 export function InfoDrawer({
   game,
   roleCatalog,
@@ -645,29 +681,12 @@ export function InfoDrawer({
 }) {
   return (
     <DrawerFrame title="Rules and info" onClose={onClose}>
-      <section className="guide-section">
-        <h3>How this room works</h3>
-        <ul className="guide-list">
-          <li>No account and no internet are needed. Stay on the same Wi-Fi as the connector phone.</li>
-          <li>The first player who joins a room is its host. When the host leaves, the next player becomes host.</li>
-          <li>Your name and seat are saved on this phone. If the connection drops, the page rejoins on its own.</li>
-          <li>Opening the room link in a newer tab moves your seat to that tab.</li>
-          <li>You can change your name in the Players panel without losing your seat, cards or score.</li>
-          <li>
-            In Love Letter every turn has a 60 second timer. If the player does not play in time, the
-            server plays a random legal move for them. This keeps the game moving when someone is
-            disconnected.
-          </li>
-          <li>The host can remove (kick) a player only when no round or match is in play.</li>
-          <li>The host controls the room from the Host panel in this page. The connector phone only keeps the room open.</li>
-          <li>Scores are saved per room and per game, and stay after the connector restarts hosting.</li>
-        </ul>
-      </section>
+      <HowToPlay game={game} />
 
       {game === 'LOVE_LETTER' ? (
         <>
           <section className="guide-section">
-            <h3>Love Letter</h3>
+            <h3>Love Letter rules</h3>
             <ul className="guide-list">
               <li>2 to 4 players take part in a match. Extra guests watch.</li>
               <li>Each round every player holds one card. On your turn you draw a second card and play one of the two.</li>
@@ -698,7 +717,7 @@ export function InfoDrawer({
 
       {game === 'SECRET_NUMBER' ? (
         <section className="guide-section">
-          <h3>Secret Number</h3>
+          <h3>Secret Number rules</h3>
           <ul className="guide-list">
             <li>The host starts a round and picks a secret number from 1 to 100.</li>
             <li>Every player guesses one number. The number stays secret until the reveal.</li>
@@ -711,7 +730,7 @@ export function InfoDrawer({
       {game === 'WEREWOLF' ? (
         <>
           <section className="guide-section">
-            <h3>Werewolf (one night)</h3>
+            <h3>Werewolf rules</h3>
             <ul className="guide-list">
               <li>3 to 10 players take part in a match. Extra guests watch.</li>
               <li>Every player gets one secret role on their own phone. Do not show your phone to others.</li>
@@ -765,6 +784,25 @@ export function InfoDrawer({
           </section>
         </>
       ) : null}
+
+      <section className="guide-section">
+        <h3>How this room works</h3>
+        <ul className="guide-list">
+          <li>No account and no internet are needed. Stay on the same Wi-Fi as the connector phone.</li>
+          <li>The first player who joins a room is its host. When the host leaves, the next player becomes host.</li>
+          <li>Your name and seat are saved on this phone. If the connection drops, the page rejoins on its own.</li>
+          <li>Opening the room link in a newer tab moves your seat to that tab.</li>
+          <li>You can change your name in the Players panel without losing your seat, cards or score.</li>
+          <li>
+            In Love Letter every turn has a 60 second timer. If the player does not play in time, the
+            server plays a random legal move for them. This keeps the game moving when someone is
+            disconnected.
+          </li>
+          <li>The host can remove (kick) a player only when no round or match is in play.</li>
+          <li>The host controls the room from the Host panel in this page. The connector phone only keeps the room open.</li>
+          <li>Scores are saved per room and per game, and stay after the connector restarts hosting.</li>
+        </ul>
+      </section>
 
       <section className="guide-section">
         <h3>More games</h3>

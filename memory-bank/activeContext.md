@@ -3,7 +3,10 @@
 ## State
 
 - Branch: `werewolf-branch` (renamed from the chat branch). Commit `cc620b0` adds Werewolf, the multi-room connector, scores, rename, turn alerts, release signing, the app icon and the protocol contract test. It is pushed to `origin`.
-- Working tree is clean.
+- Commit `9f0ca3a` adds the memory bank and is pushed.
+- Uncommitted look-and-feel step 1: Love Letter card faces, hand layout and played-card center in `web-client/src/LoveLetterGame.tsx` and `web-client/src/styles.css`. Typecheck, build and a browser preview at phone size (light and dark themes) passed.
+- Uncommitted look-and-feel step 2: `web-client/src/WhatNow.tsx` ("What now?" banner with phase name, one line and a timer ring), used in Love Letter, Werewolf and Secret Number; Werewolf night screen now shows only a night message and hint, with the action prompt replacing it during the player's action. The role card shows only in NIGHT (and the reveal lists final cards); private notes show in a notes block during DISCUSSION and VOTE. The Love Letter timer ring uses a fixed 60 second total (`LL_TURN_SECONDS`) because the view sends only the seconds left. Typecheck, build and a browser preview at phone size (light and dark themes) passed. Not committed yet; the user has not asked for a commit.
+- Uncommitted look-and-feel step 3: `web-client/src/ResultOverlay.tsx` (full-screen result overlay for Love Letter round/match over and Werewolf reveal; the host gets Next round / New match buttons inside it), `web-client/src/SecretNumberGame.tsx` (Secret Number moved out of `App.tsx`; slider, − / + steps, big number, 1–100 number line with target mark and guess pins, progress bar while waiting), `web-client/src/Drawers.tsx` (Rules drawer opens with "How to play" steps for the current game, then the rules, then room info), `web-client/src/WhatNow.tsx`, `LoveLetterGame.tsx`, `WerewolfGame.tsx` (game title row with a "How to play" button that opens the Rules drawer), `App.tsx`, `styles.css` (overlay, Secret Number stage, reveal and banner motion). Typecheck, build and a browser preview at phone size (light and dark themes, mock data) passed. Not committed yet; the user has not asked for a commit.
 - `main` is behind; merge or push to `main` only when the user asks.
 
 ## Last verification

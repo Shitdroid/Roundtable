@@ -11,6 +11,7 @@ import {
 } from './Drawers'
 import BrandMark from './BrandMark'
 import LoveLetterGame from './LoveLetterGame'
+import SecretNumberGame from './SecretNumberGame'
 import WerewolfGame from './WerewolfGame'
 import {
   HOST_ACTIONS,
@@ -269,7 +270,6 @@ export default function App() {
   const [loveLetter, setLoveLetter] = useState<LoveLetterView | null>(null)
   const [werewolf, setWerewolf] = useState<WerewolfView | null>(null)
   const [scoreboard, setScoreboard] = useState<ScoreboardView>(EMPTY_SCOREBOARD)
-  const [guessValue, setGuessValue] = useState<string>('')
   const [error, setError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
   const [youAreHost, setYouAreHost] = useState(false)
@@ -600,9 +600,8 @@ export default function App() {
     socket.send(JSON.stringify(message))
   }
 
-  function submitGuess() {
+  function submitGuess(value: number) {
     const socket = socketRef.current
-    const value = Number(guessValue)
     if (!socket || socket.readyState !== WebSocket.OPEN || !seatId) return
     if (!Number.isInteger(value) || value < 1 || value > 100) return
     if (guessedSeatIds.includes(seatId)) return
@@ -612,7 +611,6 @@ export default function App() {
       guess: { value },
     }
     socket.send(JSON.stringify(message))
-    setGuessValue('')
   }
 
   function playLoveLetter(cardValue: number, targetSeatId?: string, guess?: number) {
@@ -991,12 +989,24 @@ export default function App() {
                 <JoinQrCard roomId={roomId} shareLabel={shareLabel} onShare={shareRoom} />
               ) : null}
               {game === 'LOVE_LETTER' && loveLetter ? (
-                <LoveLetterGame view={loveLetter} seatId={seatId} players={players} onPlay={playLoveLetter} />
+                <LoveLetterGame
+                  view={loveLetter}
+                  seatId={seatId}
+                  players={players}
+                  onPlay={playLoveLetter}
+                  youAreHost={youAreHost}
+                  onHowToPlay={() => setDrawer('info')}
+                  onNextRound={() => sendHostAction(HOST_ACTIONS.NEXT_LL_ROUND)}
+                  onNewMatch={askNewLoveLetterMatch}
+                />
               ) : game === 'WEREWOLF' && werewolf ? (
                 <WerewolfGame
                   view={werewolf}
                   seatId={seatId}
                   players={players}
+                  youAreHost={youAreHost}
+                  onHowToPlay={() => setDrawer('info')}
+                  onNewMatch={askNewWerewolfMatch}
                   onAction={(targets) =>
                     sendWerewolfAction({
                       v: PROTOCOL_VERSION,
@@ -1014,57 +1024,18 @@ export default function App() {
                   <p className="small">Waiting for the room view.</p>
                 </section>
               ) : (
-                <section className="game">
-                  <h3>Secret Number</h3>
-                  {roundState === 'LOBBY' ? (
-                    <p className="small">
-                      {youAreHost
-                        ? 'Open the Host panel to start a round.'
-                        : 'Waiting for the host to start a round.'}
-                    </p>
-                  ) : null}
-                  {roundState === 'GUESSING' ? (
-                    <div className="stack">
-                      <p className="small">
-                        Guess a number from 1 to 100. {guessedSeatIds.length} of {players.length} guessed.
-                      </p>
-                      {seatId && !guessedSeatIds.includes(seatId) ? (
-                        <div className="row">
-                          <input
-                            type="number"
-                            min={1}
-                            max={100}
-                            value={guessValue}
-                            onChange={(event) => setGuessValue(event.target.value)}
-                            placeholder="Your guess"
-                            aria-label="Your guess from 1 to 100"
-                          />
-                          <button type="button" className="primary" onClick={submitGuess}>
-                            Guess
-                          </button>
-                        </div>
-                      ) : (
-                        <p className="ok">Your guess is in. Waiting for the reveal.</p>
-                      )}
-                    </div>
-                  ) : null}
-                  {roundState === 'REVEALED' ? (
-                    <div className="stack">
-                      <p className="ok">Target: {target}</p>
-                      <ul className="players">
-                        {guesses.map((guess) => (
-                          <li key={guess.seatId}>
-                            <span className="avatar">{guess.name.slice(0, 1).toUpperCase()}</span>
-                            <span>
-                              {guess.name}: {guess.value}
-                              {guess.seatId === winnerSeatId ? ' (closest)' : ''}
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  ) : null}
-                </section>
+                <SecretNumberGame
+                  roundState={roundState}
+                  seatId={seatId}
+                  players={players}
+                  guessedSeatIds={guessedSeatIds}
+                  target={target}
+                  guesses={guesses}
+                  winnerSeatId={winnerSeatId}
+                  youAreHost={youAreHost}
+                  onGuess={submitGuess}
+                  onHowToPlay={() => setDrawer('info')}
+                />
               )}
             </div>
           ) : null}
