@@ -8,6 +8,7 @@ import {
   type ConfirmRequest,
   type DrawerKind,
   type HostControls,
+  type InfoTabKind,
 } from './Drawers'
 import BrandMark from './BrandMark'
 import LoveLetterGame from './LoveLetterGame'
@@ -279,6 +280,8 @@ export default function App() {
   const [theme, setTheme] = useState<ThemeState>(loadTheme)
   const [alertsEnabled, setAlertsEnabled] = useState<boolean>(loadAlertsEnabled)
   const [shareLabel, setShareLabel] = useState('')
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [infoTab, setInfoTab] = useState<InfoTabKind>('rules')
 
   const socketRef = useRef<WebSocket | null>(null)
   const heartbeatRef = useRef<number | null>(null)
@@ -908,48 +911,135 @@ export default function App() {
   }, [status])
 
   const myName = players.find((player) => player.seatId === seatId)?.name
+  const joined = status === 'joined'
+  const playing = joined && !inLobby
+
+  useEffect(() => {
+    if (!menuOpen) return
+    function onKey(event: KeyboardEvent) {
+      if (event.key === 'Escape') setMenuOpen(false)
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [menuOpen])
+
+  useEffect(() => {
+    if (!joined) setMenuOpen(false)
+  }, [joined])
+
+  const navItems: { key: DrawerKind; label: string }[] = [
+    { key: 'players', label: youAreHost ? 'Host' : 'Players' },
+    { key: 'scores', label: 'Scores' },
+    { key: 'info', label: 'Rules' },
+    { key: 'theme', label: 'Theme' },
+  ]
+
+  function openDrawer(kind: DrawerKind) {
+    setMenuOpen(false)
+    if (kind === 'info') setInfoTab('rules')
+    setDrawer(kind)
+  }
+
+  function openHowToPlay() {
+    setMenuOpen(false)
+    setInfoTab('how')
+    setDrawer('info')
+  }
 
   return (
     <>
       <a className="skip-link" href="#main-content">
         Skip to content
       </a>
-      <main className="shell" id="main-content">
-        <header className="head">
-          <div className="row head-row">
+      <main className={`shell${joined ? ' in-room' : ''}${playing ? ' in-play' : ''}`} id="main-content">
+        {joined ? (
+          <header className="topbar">
             <span className="brand">
               <BrandMark className="brand-mark" />
-              <span className="eyebrow">Roundtable · local party</span>
+              <span className="eyebrow brand-name">Roundtable</span>
             </span>
-            <div className="head-actions">
-              {status !== 'idle' ? (
-                <button type="button" className="icon-btn" onClick={() => setDrawer('players')}>
-                  {youAreHost ? 'Host' : 'Players'}
+            <nav className="top-nav" aria-label="Room menu">
+              {navItems.map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => openDrawer(item.key)}
+                >
+                  {item.label}
                 </button>
-              ) : null}
-              {status !== 'idle' ? (
-                <button type="button" className="icon-btn" onClick={() => setDrawer('scores')}>
-                  Scores
-                </button>
-              ) : null}
-              {status !== 'idle' ? (
-                <button type="button" className="icon-btn" onClick={() => setDrawer('info')}>
-                  Rules
-                </button>
-              ) : null}
-              <button type="button" className="icon-btn" onClick={() => setDrawer('theme')}>
-                Theme
+              ))}
+            </nav>
+            <div className="nav-mobile">
+              <button
+                type="button"
+                className="icon-btn nav-toggle"
+                aria-label={menuOpen ? 'Close menu' : 'Open menu'}
+                aria-expanded={menuOpen}
+                aria-controls="room-menu"
+                onClick={() => setMenuOpen((open) => !open)}
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  width="20"
+                  height="20"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.4"
+                  strokeLinecap="round"
+                  aria-hidden="true"
+                >
+                  {menuOpen ? (
+                    <path d="M5 5 L19 19 M19 5 L5 19" />
+                  ) : (
+                    <path d="M4 7 H20 M4 12 H20 M4 17 H20" />
+                  )}
+                </svg>
               </button>
+              {menuOpen ? (
+                <>
+                  <button
+                    type="button"
+                    className="nav-backdrop"
+                    aria-label="Close menu"
+                    tabIndex={-1}
+                    onClick={() => setMenuOpen(false)}
+                  />
+                  <div className="nav-menu" id="room-menu">
+                    {navItems.map((item) => (
+                      <button key={item.key} type="button" onClick={() => openDrawer(item.key)}>
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              ) : null}
             </div>
-          </div>
-          <h1>Join the table.</h1>
-        </header>
+          </header>
+        ) : (
+          <header className="head">
+            <div className="row head-row">
+              <span className="brand">
+                <BrandMark className="brand-mark" />
+                <span className="eyebrow">Roundtable · local party</span>
+              </span>
+              <div className="head-actions">
+                <button type="button" className="icon-btn" onClick={() => setDrawer('theme')}>
+                  Theme
+                </button>
+              </div>
+            </div>
+            <h1>Join the table.</h1>
+          </header>
+        )}
 
         <section className="card" aria-label={`Room ${roomId}`}>
-          <div className="row">
-            <h2>Room {roomId}</h2>
-            <span className="chip">Local network</span>
-          </div>
+          {!joined || inLobby ? (
+            <div className="row">
+              <h2>Room {roomId}</h2>
+              <span className="chip">Local network</span>
+            </div>
+          ) : null}
 
           {status === 'idle' || status === 'connecting' ? (
             <form
@@ -981,10 +1071,12 @@ export default function App() {
 
           {status === 'joined' ? (
             <div className="joined">
-              <p className="ok" role="status">
-                You are in as {myName ?? 'guest'}.
-                {youAreHost ? ' You are the host.' : ''}
-              </p>
+              {inLobby ? (
+                <p className="ok" role="status">
+                  You are in as {myName ?? 'guest'}.
+                  {youAreHost ? ' You are the host.' : ''}
+                </p>
+              ) : null}
               {inLobby ? (
                 <JoinQrCard roomId={roomId} shareLabel={shareLabel} onShare={shareRoom} />
               ) : null}
@@ -995,7 +1087,7 @@ export default function App() {
                   players={players}
                   onPlay={playLoveLetter}
                   youAreHost={youAreHost}
-                  onHowToPlay={() => setDrawer('info')}
+                  onHowToPlay={openHowToPlay}
                   onNextRound={() => sendHostAction(HOST_ACTIONS.NEXT_LL_ROUND)}
                   onNewMatch={askNewLoveLetterMatch}
                 />
@@ -1005,7 +1097,7 @@ export default function App() {
                   seatId={seatId}
                   players={players}
                   youAreHost={youAreHost}
-                  onHowToPlay={() => setDrawer('info')}
+                  onHowToPlay={openHowToPlay}
                   onNewMatch={askNewWerewolfMatch}
                   onAction={(targets) =>
                     sendWerewolfAction({
@@ -1034,7 +1126,7 @@ export default function App() {
                   winnerSeatId={winnerSeatId}
                   youAreHost={youAreHost}
                   onGuess={submitGuess}
-                  onHowToPlay={() => setDrawer('info')}
+                  onHowToPlay={openHowToPlay}
                 />
               )}
             </div>
@@ -1064,11 +1156,13 @@ export default function App() {
           ) : null}
         </section>
 
-        <p className="hint">
-          Keep this page open while the connector keeps the room open. Your name and seat are saved on
-          this phone, so a reload or dropped connection rejoins on its own. Opening this link in a newer
-          tab moves the seat to that tab.
-        </p>
+        {!joined ? (
+          <p className="hint">
+            Keep this page open while the connector keeps the room open. Your name and seat are saved on
+            this phone, so a reload or dropped connection rejoins on its own. Opening this link in a newer
+            tab moves the seat to that tab.
+          </p>
+        ) : null}
 
         {drawer === 'players' ? (
           <PlayersDrawer
@@ -1095,6 +1189,7 @@ export default function App() {
           <ScoresDrawer
             games={games}
             scoreboard={scoreboard}
+            currentGame={game}
             canReset={youAreHost && status === 'joined'}
             onResetScores={askResetScores}
             onClose={() => setDrawer(null)}
@@ -1106,6 +1201,8 @@ export default function App() {
             game={game}
             roleCatalog={werewolf?.roleCatalog ?? []}
             cardCatalog={loveLetter?.cardCatalog ?? []}
+            tab={infoTab}
+            onTabChange={setInfoTab}
             onClose={() => setDrawer(null)}
           />
         ) : null}

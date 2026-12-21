@@ -20,6 +20,32 @@ export const THEME_PRESETS: ThemePreset[] = [
   { id: 'midnight', name: 'Midnight', background: '#1b2130', accent: '#8fb4ff' },
 ]
 
+export interface ThemeSwatch {
+  id: string
+  name: string
+  hex: string
+}
+
+export const BACKGROUND_SWATCHES: ThemeSwatch[] = THEME_PRESETS.map((preset) => ({
+  id: preset.id,
+  name: preset.name,
+  hex: preset.background,
+}))
+
+export const ACCENT_SWATCHES: ThemeSwatch[] = THEME_PRESETS.map((preset) => ({
+  id: preset.id,
+  name: preset.name,
+  hex: preset.accent,
+}))
+
+/** R, G, B and A as whole numbers from 0 to 255. */
+export interface RgbaColor {
+  r: number
+  g: number
+  b: number
+  a: number
+}
+
 const DEFAULT_THEME: ThemeState = {
   presetId: 'moss',
   background: THEME_PRESETS[0].background,
@@ -27,33 +53,62 @@ const DEFAULT_THEME: ThemeState = {
 }
 
 const THEME_KEY = 'roundtable.theme'
-const HEX = /^#[0-9a-fA-F]{6}$/
+const HEX = /^#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/
 
 type Rgb = [number, number, number]
 
-function parseHex(hex: string): Rgb {
-  const n = parseInt(hex.slice(1), 16)
+function parseRgb(hex: string): Rgb {
+  const n = parseInt(hex.slice(1, 7), 16)
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255]
 }
 
-function toHex(rgb: Rgb): string {
-  return (
+function parseAlpha(hex: string): number {
+  return hex.length === 9 ? parseInt(hex.slice(7, 9), 16) / 255 : 1
+}
+
+function toHex(rgb: Rgb, alpha = 1): string {
+  const base =
     '#' +
     rgb
       .map((value) => Math.max(0, Math.min(255, Math.round(value))).toString(16).padStart(2, '0'))
       .join('')
-  )
+  if (alpha >= 1) return base
+  const a = Math.max(0, Math.min(255, Math.round(alpha * 255)))
+    .toString(16)
+    .padStart(2, '0')
+  return base + a
 }
 
-/** Mix two colors. t is the share of a, from 0 to 1. */
+/** Mix two colors. t is the share of a, from 0 to 1. Alpha is ignored. */
 function mix(a: string, b: string, t: number): string {
-  const x = parseHex(a)
-  const y = parseHex(b)
+  const x = parseRgb(a)
+  const y = parseRgb(b)
   return toHex([x[0] * t + y[0] * (1 - t), x[1] * t + y[1] * (1 - t), x[2] * t + y[2] * (1 - t)])
 }
 
+/** Put a see-through color over an opaque one. */
+function over(color: string, backdrop: string): string {
+  const alpha = parseAlpha(color)
+  if (alpha >= 1) return color.slice(0, 7).toLowerCase()
+  const fg = parseRgb(color)
+  const bg = parseRgb(backdrop)
+  return toHex([
+    fg[0] * alpha + bg[0] * (1 - alpha),
+    fg[1] * alpha + bg[1] * (1 - alpha),
+    fg[2] * alpha + bg[2] * (1 - alpha),
+  ])
+}
+
+/** A CSS color value: #rrggbb when opaque, rgba() when see-through. */
+function cssColor(hex: string): string {
+  const alpha = parseAlpha(hex)
+  if (alpha >= 1) return hex.slice(0, 7).toLowerCase()
+  const [r, g, b] = parseRgb(hex)
+  return `rgba(${r}, ${g}, ${b}, ${Math.round(alpha * 1000) / 1000})`
+}
+
 function luminance(hex: string): number {
-  const channels = parseHex(hex).map((value) => {
+  const channels = parseRgb(hex).map((value) => {
     const s = value / 255
     return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4)
   })
@@ -81,7 +136,29 @@ function readableText(color: string, background: string, fallback: string): stri
 }
 
 function validHex(value: unknown, fallback: string): string {
-  return typeof value === 'string' && HEX.test(value) ? value : fallback
+  return typeof value === 'string' && HEX.test(value) ? value.toLowerCase() : fallback
+}
+
+export function isHexColor(value: string): boolean {
+  return HEX.test(value)
+}
+
+/** Split a #rrggbb or #rrggbbaa color into R, G, B and A values from 0 to 255. */
+export function hexToRgba(hex: string): RgbaColor {
+  const safe = HEX.test(hex) ? hex : DEFAULT_THEME.background
+  const [r, g, b] = parseRgb(safe)
+  return { r, g, b, a: Math.round(parseAlpha(safe) * 255) }
+}
+
+/** Join R, G, B and A values into #rrggbb, or #rrggbbaa when not opaque. */
+export function rgbaToHex(color: RgbaColor): string {
+  const clamp = (value: number) => Math.max(0, Math.min(255, Math.round(value)))
+  return toHex([clamp(color.r), clamp(color.g), clamp(color.b)], clamp(color.a) / 255)
+}
+
+/** The text or check color that stays readable on the given color. */
+export function inkOn(hex: string): string {
+  return readableOn(over(validHex(hex, DEFAULT_THEME.background), '#ffffff'))
 }
 
 export function loadTheme(): ThemeState {
@@ -121,13 +198,14 @@ export function applyTheme(theme: ThemeState) {
   const mint = mix(accent, background, dark ? 0.24 : 0.17)
   const root = document.documentElement
   const vars: Record<string, string> = {
-    '--paper': background,
+    '--paper': cssColor(background),
+    '--paper-backdrop': over(background, dark ? '#000000' : '#ffffff'),
     '--card': card,
     '--ink': ink,
     '--muted': muted,
     '--green': green,
-    '--accent': accent,
-    '--accent-ink': readableOn(accent),
+    '--accent': cssColor(accent),
+    '--accent-ink': readableOn(over(accent, card)),
     '--line': line,
     '--mint': mint,
     '--notice': dark ? mix('#f0b429', background, 0.22) : '#f9e8bd',

@@ -122,8 +122,21 @@ function CardArt({ value }: { value: number }) {
   }
 }
 
-/** One card face: value corner, art in the center, name banner at the bottom. */
+/** One short reminder line for each card, shown on the card face. */
+const CARD_REMINDER: Record<number, string> = {
+  1: 'Guess another player’s card',
+  2: 'See another player’s card',
+  3: 'Compare hands. Lower card is out',
+  4: 'Protected until your next turn',
+  5: 'Target discards, then draws again',
+  6: 'Trade hands with another player',
+  7: 'Play if you hold King or Prince',
+  8: 'If you play or discard her, you are out',
+}
+
+/** One card face: value corner, art in the center, name banner and short reminder at the bottom. */
 function CardFace({ value, name }: { value: number; name: string }) {
+  const reminder = CARD_REMINDER[value]
   return (
     <span className="ll-face">
       <span className="ll-corner" aria-hidden="true">
@@ -133,6 +146,7 @@ function CardFace({ value, name }: { value: number; name: string }) {
         <CardArt value={value} />
       </span>
       <span className="ll-name">{name}</span>
+      {reminder ? <span className="ll-hint">{reminder}</span> : null}
     </span>
   )
 }
@@ -475,7 +489,7 @@ export default function LoveLetterGame({
                   )}
                 </div>
               ) : myTurn ? (
-                <p className="small">Tap a card to lift it, read its rule and play it.</p>
+                <p className="small hand-hint">Tap a card to lift it, read its rule and play it.</p>
               ) : null}
             </div>
           ) : null}
