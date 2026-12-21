@@ -8,6 +8,7 @@
  *   round, match        – round or match result
  *   menu, pile          – open the menu or the deck sheet
  *   still               – switch animations off (for screenshots)
+ * Secret Number: sn (add snpick, snwait, snreveal). Drawers: rules, how, scores (add ww for Werewolf rules)
  * Other screens: join, lobby (add guest, ww, many), and Werewolf: ww with night, nightact, day, vote, reveal
  */
 import { StrictMode } from 'react'
@@ -18,6 +19,8 @@ import TableShell from '../TableShell'
 import JoinScreen from '../JoinScreen'
 import Lobby from '../Lobby'
 import WerewolfGame from '../WerewolfGame'
+import SecretNumberGame from '../SecretNumberGame'
+import { InfoDrawer, ScoresDrawer } from '../Drawers'
 import type { GameId, LlCardInfo, LoveLetterView, PlayerView, WerewolfView, WwRoleInfo } from '../protocol'
 import '../styles.css'
 import '../table.css'
@@ -121,7 +124,8 @@ const ww: WerewolfView = {
   outcomeDetail: has('reveal') ? 'A Werewolf was voted out.' : null,
 }
 
-const gameId: GameId = has('ww') || has('night') || has('nightact') || has('day') || has('vote') || has('reveal') ? 'WEREWOLF' : 'LOVE_LETTER'
+const isSn = has('sn') || has('snpick') || has('snwait') || has('snreveal')
+const gameId: GameId = isSn ? 'SECRET_NUMBER' : has('ww') || has('night') || has('nightact') || has('day') || has('vote') || has('reveal') ? 'WEREWOLF' : 'LOVE_LETTER'
 const gamesList = [
   { id: 'SECRET_NUMBER' as const, name: 'Secret Number' },
   { id: 'LOVE_LETTER' as const, name: 'Love Letter' },
@@ -135,7 +139,7 @@ function Preview() {
     return <JoinScreen roomId="4F2K" name="" connecting={false} error={has('error') ? 'That room is full.' : null} onName={() => {}} onJoin={() => {}} />
   }
   const shell = (children: React.ReactNode) => (
-    <TableShell skin={isWw ? 'night' : 'walnut'} title={isWw ? 'Werewolf' : 'Love Letter'} roomId="4F2K" youAreHost={!has('guest')} onOpen={() => {}} onLeave={() => {}}>
+    <TableShell skin={isWw ? 'night' : 'walnut'} title={isWw ? 'Werewolf' : isSn ? 'Secret Number' : 'Love Letter'} roomId="4F2K" youAreHost={!has('guest')} onOpen={() => {}} onOpenInfo={() => {}} onLeave={() => {}}>
       {children}
     </TableShell>
   )
@@ -159,6 +163,54 @@ function Preview() {
         onShare={() => {}}
         onCopyLink={async () => true}
         onHowToPlay={() => {}}
+      />,
+    )
+  }
+  if (has('rules') || has('how') || has('scores')) {
+    const games = gamesList.map((g) => ({ ...g, minPlayers: 1, maxPlayers: 10 })) as never
+    return shell(
+      has('scores') ? (
+        <ScoresDrawer
+          games={games}
+          scoreboard={{ entries: [
+            { playerId: 'p1', name: 'Maya', wins: { LOVE_LETTER: 3, SECRET_NUMBER: 1 } },
+            { playerId: 'p2', name: 'Theo', wins: { LOVE_LETTER: 2 } },
+            { playerId: 'p3', name: 'Priya', wins: { LOVE_LETTER: 2, SECRET_NUMBER: 2 } },
+          ] } as never}
+          currentGame="LOVE_LETTER"
+          players={players}
+          canReset
+          onResetScores={() => {}}
+          onClose={() => {}}
+        />
+      ) : (
+        <InfoDrawer
+          game={gameId}
+          roleCatalog={ww.roleCatalog}
+          cardCatalog={catalog}
+          tab={has('how') ? 'how' : 'rules'}
+          onTabChange={() => {}}
+          onClose={() => {}}
+        />
+      ),
+    )
+  }
+  if (isSn) {
+    const revealed = has('snreveal')
+    const guessers = has('snpick') ? [] : ['b', 'c']
+    return shell(
+      <SecretNumberGame
+        roundState={revealed ? 'REVEALED' : 'GUESSING'}
+        seatId="a"
+        players={players}
+        guessedSeatIds={revealed ? ['a', 'b', 'c', 'd'] : has('snwait') ? ['a', ...guessers] : guessers}
+        target={revealed ? 42 : null}
+        guesses={revealed ? [{ seatId: 'a', name: 'Maya', value: 50 }, { seatId: 'b', name: 'Theo', value: 38 }, { seatId: 'c', name: 'Priya', value: 71 }, { seatId: 'd', name: 'Sam', value: 44 }] : []}
+        winnerSeatId={revealed ? 'd' : null}
+        youAreHost={!has('guest')}
+        onGuess={() => {}}
+        onReveal={() => {}}
+        onNewRound={() => {}}
       />,
     )
   }

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import {
   ConfirmDialog,
   InfoDrawer,
+  type InfoTabKind,
   PlayersDrawer,
   ScoresDrawer,
   ThemeDrawer,
@@ -10,7 +11,6 @@ import {
   werewolfDeckReady,
   type HostControls,
 } from './Drawers'
-import BrandMark from './BrandMark'
 import LoveLetterGame from './LoveLetterGame'
 import JoinScreen from './JoinScreen'
 import Lobby from './Lobby'
@@ -231,6 +231,7 @@ export default function App() {
   const [attempt, setAttempt] = useState(0)
   const [youAreHost, setYouAreHost] = useState(false)
   const [drawer, setDrawer] = useState<DrawerKind>(null)
+  const [infoTab, setInfoTab] = useState<InfoTabKind>('how')
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null)
   const [hostKey] = useState(() => loadHostKey(roomId))
   const [theme, setTheme] = useState<ThemeState>(loadTheme)
@@ -864,6 +865,11 @@ export default function App() {
     }
   }, [status])
 
+  function openInfo(tab: InfoTabKind) {
+    setInfoTab(tab)
+    setDrawer('info')
+  }
+
   const myName = players.find((player) => player.seatId === seatId)?.name
 
   const overlays = (
@@ -893,6 +899,8 @@ export default function App() {
         <ScoresDrawer
           games={games}
           scoreboard={scoreboard}
+          currentGame={game}
+          players={players}
           canReset={youAreHost && status === 'joined'}
           onResetScores={askResetScores}
           onClose={() => setDrawer(null)}
@@ -904,6 +912,8 @@ export default function App() {
           game={game}
           roleCatalog={werewolf?.roleCatalog ?? []}
           cardCatalog={loveLetter?.cardCatalog ?? []}
+          tab={infoTab}
+          onTabChange={setInfoTab}
           onClose={() => setDrawer(null)}
         />
       ) : null}
@@ -919,15 +929,13 @@ export default function App() {
   // One screen at a time: join, lobby, the table (Love Letter, Werewolf), or the old page (Secret Number in play).
   const seated =
     status === 'joined' || status === 'reconnecting' || (status === 'connecting' && seatId != null)
-  const screen: 'join' | 'lobby' | 'table' | 'page' = !seated
+  const screen: 'join' | 'lobby' | 'table' = !seated
     ? 'join'
     : inLobby
       ? 'lobby'
-      : (game === 'LOVE_LETTER' && loveLetter) || (game === 'WEREWOLF' && werewolf)
-        ? 'table'
-        : 'page'
+      : 'table'
   const skin: TableSkin = game === 'WEREWOLF' ? 'night' : 'walnut'
-  const tableLook = screen !== 'page'
+  const tableLook = true
 
   useEffect(() => {
     const root = document.documentElement
@@ -1025,6 +1033,7 @@ export default function App() {
           roomId={roomId}
           youAreHost={youAreHost}
           onOpen={setDrawer}
+          onOpenInfo={openInfo}
           onLeave={askLeave}
           banner={banner}
         >
@@ -1046,7 +1055,21 @@ export default function App() {
               onSetup={game === 'WEREWOLF' ? () => setDrawer('players') : undefined}
               onShare={shareRoom}
               onCopyLink={() => copyText(loadRoomLink(roomId))}
-              onHowToPlay={() => setDrawer('info')}
+              onHowToPlay={() => openInfo('how')}
+            />
+          ) : game === 'SECRET_NUMBER' ? (
+            <SecretNumberGame
+              roundState={roundState}
+              seatId={seatId}
+              players={players}
+              guessedSeatIds={guessedSeatIds}
+              target={target}
+              guesses={guesses}
+              winnerSeatId={winnerSeatId}
+              youAreHost={youAreHost}
+              onGuess={submitGuess}
+              onReveal={askRevealRound}
+              onNewRound={() => sendHostAction(HOST_ACTIONS.NEW_ROUND)}
             />
           ) : game === 'LOVE_LETTER' && loveLetter ? (
             <LoveLetterGame
@@ -1085,80 +1108,4 @@ export default function App() {
       </>
     )
   }
-
-  // Secret Number in play keeps the original page layout for now.
-  return (
-    <>
-      {skipLink}
-      <main className="shell" id="main-content">
-        <header className="head">
-          <div className="row head-row">
-            <span className="brand">
-              <BrandMark className="brand-mark" />
-              <span className="eyebrow">Roundtable · local party</span>
-            </span>
-            <div className="head-actions">
-              <button type="button" className="icon-btn" onClick={() => setDrawer('players')}>
-                {youAreHost ? 'Host' : 'Players'}
-              </button>
-              <button type="button" className="icon-btn" onClick={() => setDrawer('scores')}>
-                Scores
-              </button>
-              <button type="button" className="icon-btn" onClick={() => setDrawer('info')}>
-                Rules
-              </button>
-              <button type="button" className="icon-btn" onClick={() => setDrawer('theme')}>
-                Theme
-              </button>
-              <button type="button" className="icon-btn" onClick={askLeave}>
-                Leave
-              </button>
-            </div>
-          </div>
-          <h1>Secret Number</h1>
-        </header>
-
-        <section className="card" aria-label={`Room ${roomId}`}>
-          <div className="row">
-            <h2>Room {roomId}</h2>
-            <span className="chip">Local network</span>
-          </div>
-
-          <div className="joined">
-            <p className="ok" role="status">
-              You are in as {myName ?? 'guest'}.
-              {youAreHost ? ' You are the host.' : ''}
-            </p>
-            <SecretNumberGame
-              roundState={roundState}
-              seatId={seatId}
-              players={players}
-              guessedSeatIds={guessedSeatIds}
-              target={target}
-              guesses={guesses}
-              winnerSeatId={winnerSeatId}
-              youAreHost={youAreHost}
-              onGuess={submitGuess}
-              onHowToPlay={() => setDrawer('info')}
-            />
-          </div>
-
-          {error ? (
-            <p className="notice" role="alert">
-              {error}
-            </p>
-          ) : null}
-        </section>
-
-        {banner}
-
-        <p className="hint">
-          Keep this page open while the connector keeps the room open. Your name and seat are saved on
-          this phone, so a reload or dropped connection rejoins on its own.
-        </p>
-
-        {overlays}
-      </main>
-    </>
-  )
 }

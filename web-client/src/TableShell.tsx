@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { useEscape, useFocusTrap, type DrawerKind } from './Drawers'
+import { useEscape, useFocusTrap } from './dialogHooks'
+import type { DrawerKind, InfoTabKind } from './Drawers'
+import { Icon } from './Icons'
 
 const AVATAR_COLORS = ['#b5533c', '#3f7f7a', '#7a5a9a', '#c28a2e', '#3f5e8c', '#6f8f4e', '#c4687a', '#8a6a4a']
 
@@ -81,8 +83,8 @@ export function Sheet({
         <div className="tb-grab" aria-hidden="true" />
         <div className="tb-sheet-head">
           <h2>{title}</h2>
-          <button type="button" className="tb-sheet-close" onClick={onClose}>
-            Done
+          <button type="button" className="tb-sheet-close" aria-label="Close" onClick={onClose}>
+            <Icon name="close" size={20} />
           </button>
         </div>
         {children}
@@ -92,14 +94,24 @@ export function Sheet({
 }
 
 /** Full-screen result at the end of a round or match. It stays until the phase changes. */
-export function ResultSheet({ eyebrow, title, children }: { eyebrow: string; title: string; children: ReactNode }) {
+export function ResultSheet({
+  eyebrow,
+  title,
+  className = '',
+  children,
+}: {
+  eyebrow: string
+  title: string
+  className?: string
+  children: ReactNode
+}) {
   const ref = useRef<HTMLDivElement | null>(null)
   useEffect(() => {
     ref.current?.focus()
   }, [])
   return (
     <div className="tb-layer tb-result-layer" role="dialog" aria-modal="true" aria-label={title}>
-      <div className="tb-result" ref={ref} tabIndex={-1}>
+      <div className={`tb-result ${className}`.trim()} ref={ref} tabIndex={-1}>
         <p className="tb-eyebrow">{eyebrow}</p>
         <h2>{title}</h2>
         {children}
@@ -116,26 +128,15 @@ interface ShellProps {
   roomId: string
   youAreHost: boolean
   onOpen: (kind: Exclude<DrawerKind, null>) => void
+  onOpenInfo: (tab: InfoTabKind) => void
   onLeave: () => void
   /** A strip under the top bar, for reconnecting or errors. */
   banner?: ReactNode
   children: ReactNode
 }
 
-const MenuIcon = (
-  <svg viewBox="0 0 24 24" aria-hidden="true">
-    <path d="M4 7h16M4 12h16M4 17h16" />
-  </svg>
-)
-const HelpIcon = (
-  <svg viewBox="0 0 24 24" aria-hidden="true">
-    <circle cx="12" cy="12" r="9" />
-    <path d="M9.5 9.5a2.6 2.6 0 1 1 3.7 2.4c-.8.4-1.2 1-1.2 1.8M12 17h.01" />
-  </svg>
-)
-
 /** Full-screen table: a slim top bar and the game below it. */
-export default function TableShell({ skin = 'walnut', title, roomId, youAreHost, onOpen, onLeave, banner, children }: ShellProps) {
+export default function TableShell({ skin = 'walnut', title, roomId, youAreHost, onOpen, onOpenInfo, onLeave, banner, children }: ShellProps) {
   const [menuOpen, setMenuOpen] = useState(false)
 
   function pick(kind: Exclude<DrawerKind, null>) {
@@ -143,18 +144,23 @@ export default function TableShell({ skin = 'walnut', title, roomId, youAreHost,
     onOpen(kind)
   }
 
+  function pickInfo(tab: InfoTabKind) {
+    setMenuOpen(false)
+    onOpenInfo(tab)
+  }
+
   return (
     <main className={`table-app ${skin}`} id="main-content">
       <header className="tb-top">
         <button type="button" className="tb-icon-btn" aria-label="Menu" onClick={() => setMenuOpen(true)}>
-          {MenuIcon}
+          <Icon name="menu" />
         </button>
         <div className="tb-title">
           <b>{title}</b>
           <span>Room {roomId}</span>
         </div>
-        <button type="button" className="tb-icon-btn" aria-label="How to play" onClick={() => onOpen('info')}>
-          {HelpIcon}
+        <button type="button" className="tb-icon-btn" aria-label="How to play" onClick={() => onOpenInfo('how')}>
+          <Icon name="help" />
         </button>
       </header>
       {banner}
@@ -164,19 +170,33 @@ export default function TableShell({ skin = 'walnut', title, roomId, youAreHost,
         <Sheet title="Table menu" onClose={() => setMenuOpen(false)}>
           <div className="tb-menu">
             <button type="button" className="tb-menu-item" onClick={() => pick('players')}>
-              <i aria-hidden="true">👥</i>
+              <i aria-hidden="true">
+                <Icon name="group" size={20} />
+              </i>
               {youAreHost ? 'Players and host controls' : 'Players'}
             </button>
             <button type="button" className="tb-menu-item" onClick={() => pick('scores')}>
-              <i aria-hidden="true">♥</i>
+              <i aria-hidden="true">
+                <Icon name="trophy" size={20} />
+              </i>
               Scores
             </button>
-            <button type="button" className="tb-menu-item" onClick={() => pick('info')}>
-              <i aria-hidden="true">📖</i>
+            <button type="button" className="tb-menu-item" onClick={() => pickInfo('how')}>
+              <i aria-hidden="true">
+                <Icon name="help" size={20} />
+              </i>
               How to play
             </button>
+            <button type="button" className="tb-menu-item" onClick={() => pickInfo('rules')}>
+              <i aria-hidden="true">
+                <Icon name="book" size={20} />
+              </i>
+              Rules
+            </button>
             <button type="button" className="tb-menu-item" onClick={() => pick('theme')}>
-              <i aria-hidden="true">🎨</i>
+              <i aria-hidden="true">
+                <Icon name="palette" size={20} />
+              </i>
               Theme
             </button>
             <button
@@ -187,7 +207,9 @@ export default function TableShell({ skin = 'walnut', title, roomId, youAreHost,
                 onLeave()
               }}
             >
-              <i aria-hidden="true">↩</i>
+              <i aria-hidden="true">
+                <Icon name="logout" size={20} />
+              </i>
               Leave room
             </button>
           </div>

@@ -38,7 +38,10 @@ Goals: the game is the centre of attention; no persistent round counter or score
 
 - [x] Step 1: Love Letter in play (shell, table, hand, result sheet, menu), uncommitted
 - [x] Werewolf on the table layout (night skin, role cards, vote on avatars), uncommitted
-- [ ] Step 2b: Secret Number still on the old page layout; move it to the table
+- [x] Step 2b: Secret Number on the table layout (`SecretNumberGame.tsx`); no screen uses the old page shell any more
+- [x] Rules and Scores are now paper bottom sheets (`Sheet` in `TableShell.tsx`); Players and Theme drawers still use the old light `DrawerFrame`
+- [x] Material icons (rounded, inlined paths) in `Icons.tsx`: top bar, menu, sheets, Secret Number
+- [x] Merged origin/main (PR #6) into ui-revamp; main's top bar and menu code is superseded by `TableShell`
 - [x] Step 3: lobby (`Lobby.tsx`) and join (`JoinScreen.tsx`) screens, uncommitted. The old page shell remains only for Secret Number in play
 - [ ] Step 4: let the Theme drawer choose between table skins (walnut, parchment, evening); bundle a serif font
 

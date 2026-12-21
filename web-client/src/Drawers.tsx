@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   WW_MAX_CENTER,
   WW_MAX_PLAYERS,
@@ -13,10 +13,32 @@ import {
   type WerewolfView,
   type WwRoleInfo,
 } from './protocol'
+import { useEscape, useFocusTrap } from './dialogHooks'
+import { Icon } from './Icons'
+import { Avatar, Sheet } from './TableShell'
+import { CARD_COLORS } from './LoveLetterCards'
+import { ROLE_COLORS } from './WerewolfCards'
 import { wwRoleName } from './WerewolfGame'
-import { THEME_PRESETS, type ThemeState } from './theme'
+import {
+  ACCENT_SWATCHES,
+  BACKGROUND_SWATCHES,
+  THEME_PRESETS,
+  hexToRgba,
+  inkOn,
+  isHexColor,
+  rgbaToHex,
+  type ThemeState,
+  type ThemeSwatch,
+} from './theme'
 
 export type DrawerKind = 'players' | 'info' | 'theme' | 'scores' | null
+export type InfoTabKind = 'rules' | 'how' | 'room'
+
+const INFO_TABS: { id: InfoTabKind; label: string }[] = [
+  { id: 'rules', label: 'Game rules' },
+  { id: 'how', label: 'How to play' },
+  { id: 'room', label: 'Room systems' },
+]
 
 export interface ConfirmRequest {
   title: string
@@ -50,52 +72,7 @@ export interface HostControls {
   onResetScores: () => void
 }
 
-const FOCUSABLE =
-  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-
-/** Keeps keyboard focus inside the panel and returns it when the panel closes. */
-export function useFocusTrap(ref: RefObject<HTMLElement | null>) {
-  useEffect(() => {
-    const node = ref.current
-    if (!node) return
-    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    const items = () =>
-      Array.from(node.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
-        (element) => element.offsetParent !== null || element === document.activeElement,
-      )
-    const firstItem = items()[0]
-    firstItem?.focus()
-    function onKey(event: KeyboardEvent) {
-      if (event.key !== 'Tab') return
-      const list = items()
-      if (list.length === 0) return
-      const first = list[0]
-      const last = list[list.length - 1]
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault()
-        last.focus()
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault()
-        first.focus()
-      }
-    }
-    node.addEventListener('keydown', onKey)
-    return () => {
-      node.removeEventListener('keydown', onKey)
-      if (previous && document.contains(previous)) previous.focus()
-    }
-  }, [ref])
-}
-
-export function useEscape(onClose: () => void) {
-  useEffect(() => {
-    function onKey(event: KeyboardEvent) {
-      if (event.key === 'Escape') onClose()
-    }
-    document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
-  }, [onClose])
-}
+export { useEscape, useFocusTrap }
 
 function DrawerFrame({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   const asideRef = useRef<HTMLElement | null>(null)
@@ -665,7 +642,6 @@ const HOW_TO_PLAY: Record<GameId, string[]> = {
 function HowToPlay({ game }: { game: GameId }) {
   return (
     <section className="guide-section how-to-play">
-      <h3>How to play</h3>
       <ol className="guide-list">
         {HOW_TO_PLAY[game].map((step, index) => (
           <li key={index}>{step}</li>
@@ -679,17 +655,39 @@ export function InfoDrawer({
   game,
   roleCatalog,
   cardCatalog,
+  tab,
+  onTabChange,
   onClose,
 }: {
   game: GameId
   roleCatalog: WwRoleInfo[]
   cardCatalog: LlCardInfo[]
+  tab: InfoTabKind
+  onTabChange: (tab: InfoTabKind) => void
   onClose: () => void
 }) {
   return (
-    <DrawerFrame title="Rules and info" onClose={onClose}>
-      <HowToPlay game={game} />
-
+    <Sheet title="Rules" onClose={onClose}>
+      <div className="tb-tabs" role="tablist" aria-label="Rules sections">
+        {INFO_TABS.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            role="tab"
+            id={`info-tab-${item.id}`}
+            aria-selected={tab === item.id}
+            aria-controls="info-tab-panel"
+            className={tab === item.id ? 'tb-tab on' : 'tb-tab'}
+            onClick={() => onTabChange(item.id)}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+      <div id="info-tab-panel" role="tabpanel" aria-labelledby={`info-tab-${tab}`} className="tb-guide">
+      {tab === 'how' ? <HowToPlay game={game} /> : null}
+      {tab === 'rules' ? (
+        <>
       {game === 'LOVE_LETTER' ? (
         <>
           <section className="guide-section">
@@ -706,15 +704,18 @@ export function InfoDrawer({
           </section>
           <section className="guide-section">
             <h3>Cards</h3>
-            <ul className="guide-list">
+            <ul className="tb-rule-cards">
               {[...cardCatalog]
                 .sort((a, b) => a.value - b.value)
                 .map((card) => (
                   <li key={card.value}>
-                    <strong>
-                      {card.value} · {card.name}
-                    </strong>
-                    : {card.text}
+                    <span className="tb-seal" style={{ ['--ca' as string]: CARD_COLORS[card.value] }}>
+                      {card.value}
+                    </span>
+                    <span>
+                      <strong>{card.name}</strong>
+                      {card.text}
+                    </span>
                   </li>
                 ))}
             </ul>
@@ -768,30 +769,38 @@ export function InfoDrawer({
           </section>
           <section className="guide-section">
             <h3>Werewolf roles</h3>
-            <ul className="guide-list">
+            <ul className="tb-rule-cards">
               {roleCatalog.map((role) => (
                 <li key={role.id}>
-                  <strong>{role.name}</strong>: {role.text}
+                  <span className="tb-seal" style={{ ['--ca' as string]: ROLE_COLORS[role.id] ?? '#7a6a55' }}>
+                    {role.name.slice(0, 1)}
+                  </span>
+                  <span>
+                    <strong>{role.name}</strong>
+                    {role.text}
+                  </span>
                 </li>
               ))}
             </ul>
           </section>
           <section className="guide-section">
             <h3>Night order</h3>
-            <ul className="guide-list">
+            <ol className="tb-night-order">
               {roleCatalog
                 .filter((role) => role.actsAtNight)
                 .sort((a, b) => a.nightOrder - b.nightOrder)
-                .map((role, index) => (
-                  <li key={role.id}>
-                    {index + 1}. {role.name}
-                  </li>
+                .map((role) => (
+                  <li key={role.id}>{role.name}</li>
                 ))}
-            </ul>
+            </ol>
           </section>
         </>
       ) : null}
 
+        </>
+      ) : null}
+      {tab === 'room' ? (
+        <>
       <section className="guide-section">
         <h3>How this room works</h3>
         <ul className="guide-list">
@@ -817,66 +826,299 @@ export function InfoDrawer({
           Werewolf is the third game. Future games will add their own rules here.
         </p>
       </section>
-    </DrawerFrame>
+        </>
+      ) : null}
+      </div>
+    </Sheet>
   )
 }
 
 export function ScoresDrawer({
   games,
   scoreboard,
+  currentGame,
+  players = [],
   canReset,
   onResetScores,
   onClose,
 }: {
   games: GameInfo[]
   scoreboard: ScoreboardView
+  currentGame: GameId
+  /** Used to give each name the same avatar color as at the table. */
+  players?: PlayerView[]
   canReset: boolean
   onResetScores: () => void
   onClose: () => void
 }) {
-  return (
-    <DrawerFrame title="Scores" onClose={onClose}>
-      <p className="small">
-        Each game has its own leaderboard. Scores are saved for this room and stay when hosting restarts.
-      </p>
-      {games.map((game) => {
-        const entries = [...scoreboard.entries].sort(
+  const [selected, setSelected] = useState<GameId>(() =>
+    games.some((game) => game.id === currentGame) ? currentGame : (games[0]?.id ?? currentGame),
+  )
+  const game = games.find((item) => item.id === selected) ?? games[0]
+  const gameId = game?.id ?? selected
+  const entries = game
+    ? [...scoreboard.entries]
+        .filter((entry) => (entry.wins[game.id] ?? 0) > 0)
+        .sort(
           (a, b) =>
             (b.wins[game.id] ?? 0) - (a.wins[game.id] ?? 0) ||
             a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }),
         )
-        return (
-          <section className="guide-section" key={game.id}>
-            <h3>{game.name}</h3>
-            {entries.length === 0 ? (
-              <p className="small">No players on the scoreboard yet.</p>
-            ) : (
-              <ol className="players compact score-list">
-                {entries.map((entry, index) => (
-                  <li key={entry.playerId}>
-                    <span className="rank" aria-label={`Rank ${index + 1}`}>
-                      {index + 1}
-                    </span>
-                    <span className="grow">{entry.name}</span>
-                    <span className="chip">
-                      {entry.wins[game.id] ?? 0} {(entry.wins[game.id] ?? 0) === 1 ? 'win' : 'wins'}
-                    </span>
-                  </li>
-                ))}
-              </ol>
-            )}
-          </section>
-        )
-      })}
-      {canReset ? (
-        <div className="stack">
-          <button type="button" className="secondary" onClick={onResetScores}>
-            Reset scoreboard
-          </button>
-          <p className="small">Clears every win for every game in this room. It cannot be undone.</p>
+    : []
+
+  return (
+    <Sheet title="Scores" onClose={onClose}>
+      {games.length > 1 ? (
+        <div className="tb-tabs" role="tablist" aria-label="Leaderboard game">
+          {games.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={item.id === gameId}
+              className={item.id === gameId ? 'tb-tab on' : 'tb-tab'}
+              onClick={() => setSelected(item.id)}
+            >
+              {item.name}
+            </button>
+          ))}
         </div>
       ) : null}
-    </DrawerFrame>
+      {games.length === 0 ? (
+        <p className="tb-muted">No games are open in this room yet.</p>
+      ) : entries.length === 0 ? (
+        <div className="tb-empty">
+          <Icon name="trophy" size={40} />
+          <p>No wins yet for {game?.name ?? 'this game'}.</p>
+        </div>
+      ) : (
+        <ol className="tb-board">
+          {entries.map((entry, index) => (
+            <li key={entry.playerId} className={index === 0 ? 'first' : ''}>
+              <span className="tb-rank" aria-label={`Rank ${index + 1}`}>
+                {index === 0 ? <Icon name="trophy" size={18} /> : index + 1}
+              </span>
+              <Avatar id={players.find((p) => p.name === entry.name)?.seatId ?? entry.playerId} name={entry.name} />
+              <span className="tb-board-name">{entry.name}</span>
+              <span className="tb-wins">
+                <b>{entry.wins[gameId] ?? 0}</b> {(entry.wins[gameId] ?? 0) === 1 ? 'win' : 'wins'}
+              </span>
+            </li>
+          ))}
+        </ol>
+      )}
+      <p className="tb-muted tb-foot">
+        Each game has its own leaderboard. Scores are saved for this room and stay when hosting restarts.
+      </p>
+      {canReset ? (
+        <button type="button" className="tb-ghost-sm tb-reset" onClick={onResetScores}>
+          Reset scoreboard
+        </button>
+      ) : null}
+    </Sheet>
+  )
+}
+
+function CheckIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="18"
+      height="18"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="3"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M5 12.5 L10 17.5 L19 7" />
+    </svg>
+  )
+}
+
+function PencilIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="12"
+      height="12"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.4"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M4 20 L5 15 L16 4 L20 8 L9 19 Z" />
+      <path d="M14 6 L18 10" />
+    </svg>
+  )
+}
+
+interface ColorDraft {
+  hex: string
+  r: string
+  g: string
+  b: string
+  a: string
+}
+
+function makeDraft(value: string): ColorDraft {
+  const rgba = hexToRgba(value)
+  return { hex: value, r: String(rgba.r), g: String(rgba.g), b: String(rgba.b), a: String(rgba.a) }
+}
+
+function draftToHex(draft: ColorDraft): string | null {
+  const parts = [draft.r, draft.g, draft.b, draft.a].map((part) => Number(part))
+  if (parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return null
+  return rgbaToHex({ r: parts[0], g: parts[1], b: parts[2], a: parts[3] })
+}
+
+function ColorEditor({
+  label,
+  value,
+  onChange,
+  onDone,
+}: {
+  label: string
+  value: string
+  onChange: (hex: string) => void
+  onDone: () => void
+}) {
+  const [draft, setDraft] = useState<ColorDraft>(() => makeDraft(value))
+  const lastRef = useRef(value)
+
+  useEffect(() => {
+    if (value !== lastRef.current) {
+      lastRef.current = value
+      setDraft(makeDraft(value))
+    }
+  }, [value])
+
+  function emit(next: string) {
+    lastRef.current = next
+    onChange(next)
+  }
+
+  function changeHex(raw: string) {
+    const clean = raw.trim()
+    const candidate = clean.startsWith('#') ? clean : `#${clean}`
+    if (isHexColor(candidate)) {
+      const next = candidate.toLowerCase()
+      setDraft({ ...makeDraft(next), hex: clean })
+      emit(next)
+    } else {
+      setDraft((current) => ({ ...current, hex: clean }))
+    }
+  }
+
+  function changeChannel(key: 'r' | 'g' | 'b' | 'a', raw: string) {
+    const digits = raw.replace(/[^0-9]/g, '').slice(0, 3)
+    const nextDraft = { ...draft, [key]: digits }
+    const hex = draftToHex(nextDraft)
+    setDraft(hex ? { ...nextDraft, hex } : nextDraft)
+    if (hex) emit(hex)
+  }
+
+  return (
+    <div className="color-editor">
+      <div className="color-editor-top">
+        <span className="color-preview" aria-hidden="true">
+          <span style={{ background: value }} />
+        </span>
+        <label className="color-hex">
+          <span className="field">Hex</span>
+          <input
+            value={draft.hex}
+            onChange={(event) => changeHex(event.target.value)}
+            maxLength={9}
+            spellCheck={false}
+            autoComplete="off"
+            autoCapitalize="characters"
+            aria-label={`${label} hex code`}
+          />
+        </label>
+      </div>
+      <div className="rgba-grid">
+        {(['r', 'g', 'b', 'a'] as const).map((key) => (
+          <label className="rgba-field" key={key}>
+            <span>{key.toUpperCase()}</span>
+            <input
+              inputMode="numeric"
+              value={draft[key]}
+              onChange={(event) => changeChannel(key, event.target.value)}
+              maxLength={3}
+              aria-label={`${label} ${key.toUpperCase()}`}
+            />
+          </label>
+        ))}
+      </div>
+      <div className="row color-editor-foot">
+        <p className="small">A is alpha. 255 is solid, 0 is clear.</p>
+        <button type="button" className="small-btn" onClick={onDone}>
+          Done
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function ColorRow({
+  label,
+  swatches,
+  value,
+  editing,
+  onPick,
+  onToggleEdit,
+  children,
+}: {
+  label: string
+  swatches: ThemeSwatch[]
+  value: string
+  editing: boolean
+  onPick: (hex: string) => void
+  onToggleEdit: () => void
+  children: ReactNode
+}) {
+  const current = value.toLowerCase()
+  return (
+    <section className="guide-section">
+      <h3>{label}</h3>
+      <div className="swatch-row" role="group" aria-label={`${label} colors`}>
+        {swatches.map((swatch) => {
+          const selected = current === swatch.hex.toLowerCase()
+          return (
+            <button
+              key={swatch.id}
+              type="button"
+              className={selected ? 'swatch selected' : 'swatch'}
+              style={{ background: swatch.hex, color: inkOn(swatch.hex) }}
+              aria-label={`${swatch.name} ${label.toLowerCase()}`}
+              aria-pressed={selected}
+              title={swatch.name}
+              onClick={() => onPick(swatch.hex)}
+            >
+              {selected ? <CheckIcon /> : null}
+            </button>
+          )
+        })}
+        <button
+          type="button"
+          className={editing ? 'swatch swatch-custom editing' : 'swatch swatch-custom'}
+          aria-label={`Custom ${label.toLowerCase()} color`}
+          aria-pressed={editing}
+          title="Custom color"
+          onClick={onToggleEdit}
+        >
+          <span className="swatch-rainbow" aria-hidden="true" />
+          <span className="swatch-pencil" aria-hidden="true">
+            <PencilIcon />
+          </span>
+        </button>
+      </div>
+      {editing ? children : null}
+    </section>
   )
 }
 
@@ -889,71 +1131,68 @@ export function ThemeDrawer({
   onChange: (theme: ThemeState) => void
   onClose: () => void
 }) {
+  const [editing, setEditing] = useState<'background' | 'accent' | null>(null)
+
+  function setColors(background: string, accent: string) {
+    const preset = THEME_PRESETS.find(
+      (item) =>
+        item.background.toLowerCase() === background.toLowerCase() &&
+        item.accent.toLowerCase() === accent.toLowerCase(),
+    )
+    onChange({ presetId: preset?.id ?? null, background, accent })
+  }
+
   return (
     <DrawerFrame title="Theme" onClose={onClose}>
-      <section className="guide-section">
-        <h3>Presets</h3>
-        <div className="theme-grid">
-          {THEME_PRESETS.map((preset) => (
-            <button
-              key={preset.id}
-              type="button"
-              className={theme.presetId === preset.id ? 'theme-option selected' : 'theme-option'}
-              aria-pressed={theme.presetId === preset.id}
-              onClick={() =>
-                onChange({ presetId: preset.id, background: preset.background, accent: preset.accent })
-              }
-            >
-              <span className="theme-swatch" style={{ background: preset.background }}>
-                <span className="theme-swatch-dot" style={{ background: preset.accent }} />
-              </span>
-              <span>{preset.name}</span>
-            </button>
-          ))}
-        </div>
-      </section>
-
-      <section className="guide-section">
-        <h3>Custom colors</h3>
-        <p className="small">
-          Pick your own background and accent. Text color adjusts so it stays easy to read.
-        </p>
-        <div className="theme-custom">
-          <label className="theme-color">
-            <span className="field">Background</span>
-            <input
-              type="color"
-              value={theme.background}
-              onChange={(event) =>
-                onChange({ ...theme, presetId: null, background: event.target.value })
-              }
-            />
-          </label>
-          <label className="theme-color">
-            <span className="field">Accent</span>
-            <input
-              type="color"
-              value={theme.accent}
-              onChange={(event) =>
-                onChange({ ...theme, presetId: null, accent: event.target.value })
-              }
-            />
-          </label>
-        </div>
+      <p className="small">Pick a background color and an accent color. Text stays easy to read.</p>
+      <ColorRow
+        label="Background"
+        swatches={BACKGROUND_SWATCHES}
+        value={theme.background}
+        editing={editing === 'background'}
+        onPick={(hex) => {
+          setEditing(null)
+          setColors(hex, theme.accent)
+        }}
+        onToggleEdit={() => setEditing((current) => (current === 'background' ? null : 'background'))}
+      >
+        <ColorEditor
+          label="Background"
+          value={theme.background}
+          onChange={(hex) => setColors(hex, theme.accent)}
+          onDone={() => setEditing(null)}
+        />
+      </ColorRow>
+      <ColorRow
+        label="Accent"
+        swatches={ACCENT_SWATCHES}
+        value={theme.accent}
+        editing={editing === 'accent'}
+        onPick={(hex) => {
+          setEditing(null)
+          setColors(theme.background, hex)
+        }}
+        onToggleEdit={() => setEditing((current) => (current === 'accent' ? null : 'accent'))}
+      >
+        <ColorEditor
+          label="Accent"
+          value={theme.accent}
+          onChange={(hex) => setColors(theme.background, hex)}
+          onDone={() => setEditing(null)}
+        />
+      </ColorRow>
+      <div className="stack">
         <button
           type="button"
           className="secondary"
-          onClick={() =>
-            onChange({
-              presetId: THEME_PRESETS[0].id,
-              background: THEME_PRESETS[0].background,
-              accent: THEME_PRESETS[0].accent,
-            })
-          }
+          onClick={() => {
+            setEditing(null)
+            setColors(THEME_PRESETS[0].background, THEME_PRESETS[0].accent)
+          }}
         >
           Reset to {THEME_PRESETS[0].name}
         </button>
-      </section>
+      </div>
     </DrawerFrame>
   )
 }
