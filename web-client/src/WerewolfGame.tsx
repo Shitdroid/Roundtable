@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 import { WW_VOTE_SKIP, type PlayerView, type WerewolfView, type WwRoleInfo } from './protocol'
+import ResultOverlay from './ResultOverlay'
+import WhatNow from './WhatNow'
 
 interface Props {
   view: WerewolfView
@@ -7,6 +9,9 @@ interface Props {
   players: PlayerView[]
   onAction: (targets: string[]) => void
   onVote: (targetSeatId: string | null) => void
+  youAreHost?: boolean
+  onHowToPlay?: () => void
+  onNewMatch?: () => void
 }
 
 export function wwRoleName(catalog: WwRoleInfo[], role: string | null | undefined): string {
@@ -19,7 +24,16 @@ export function wwRoleText(catalog: WwRoleInfo[], role: string | null | undefine
   return catalog.find((item) => item.id === role)?.text ?? ''
 }
 
-export default function WerewolfGame({ view, seatId, players, onAction, onVote }: Props) {
+export default function WerewolfGame({
+  view,
+  seatId,
+  players,
+  onAction,
+  onVote,
+  youAreHost = false,
+  onHowToPlay,
+  onNewMatch,
+}: Props) {
   const [picked, setPicked] = useState<string[]>([])
   const [modeKind, setModeKind] = useState<string | null>(null)
   const action = view.pendingAction ?? null
@@ -77,15 +91,67 @@ export default function WerewolfGame({ view, seatId, players, onAction, onVote }
 
   const canSubmit = !!activeMode && picked.length === activeMode.choose
 
+  // What the player knows in the day and at the vote. The role card itself shows only in the night.
+  const privateNotes: string[] = [
+    ...(role === 'WEREWOLF'
+      ? [teammates.length > 0 ? `Other Werewolves: ${teammates.join(', ')}.` : 'You are the only Werewolf.']
+      : []),
+    ...factNotes
+      .map((note) =>
+        note.kind === 'SAW_ROLE'
+          ? `You looked at ${note.label ?? (note.seatId ? nameOf(note.seatId) : 'a card')}: ${wwRoleName(
+              catalog,
+              note.role,
+            )}.`
+          : note.kind === 'YOUR_CARD'
+            ? `Your card is now ${wwRoleName(catalog, note.role)}.`
+            : '',
+      )
+      .filter(Boolean),
+  ]
+
+  let whatPhase = 'Lobby'
+  let whatLine = 'Waiting for the host to start a match.'
+  if (view.phase === 'NIGHT') {
+    whatPhase = 'Night'
+    if (inMatch && action) whatLine = 'Your turn. Follow the prompt below.'
+    else if (inMatch) whatLine = 'Keep quiet. The night moves on by itself.'
+    else whatLine = 'Night is in progress. Stay quiet.'
+  } else if (view.phase === 'DISCUSSION') {
+    whatPhase = 'Day'
+    whatLine = inMatch
+      ? 'Talk with the table. The host starts the vote when everyone is ready.'
+      : 'The players are talking.'
+  } else if (view.phase === 'VOTE') {
+    whatPhase = 'Vote'
+    if (!inMatch) whatLine = 'The players are voting.'
+    else if (myVote) {
+      whatLine = skippedVote
+        ? 'You voted to skip. You can change it.'
+        : `You voted for ${nameOf(myVote)}. You can change it.`
+    } else {
+      whatLine = 'Choose a player to vote for, or vote to skip.'
+    }
+  } else if (view.phase === 'REVEALED') {
+    whatPhase = 'Reveal'
+    whatLine = 'Waiting for the host to start a new match.'
+  }
+
   return (
     <section className="game werewolf" aria-label="Werewolf">
-      <h3>Werewolf</h3>
+      <div className="game-head">
+        <h3>Werewolf</h3>
+        {onHowToPlay ? (
+          <button type="button" className="small-btn" onClick={onHowToPlay}>
+            How to play
+          </button>
+        ) : null}
+      </div>
+      <WhatNow phase={whatPhase} line={whatLine} />
 
       {view.phase === 'LOBBY' ? (
         <div className="stack">
-          <p className="small">
-            Waiting for the host to start a match. 3 to 10 players take part. Extra guests watch.
-          </p>
+          <p className="small">3 to 10 players take part. Extra guests watch.</p>
           {deckSummary ? (
             <p className="small">
               Cards chosen by the host: {deckSummary}.
@@ -99,14 +165,7 @@ export default function WerewolfGame({ view, seatId, players, onAction, onVote }
         <p className="notice">You are watching this match.</p>
       ) : null}
 
-      {view.phase === 'NIGHT' && view.nightStep ? (
-        <p className="small" aria-live="polite">
-          Night step: {wwRoleName(catalog, view.nightStep)}. Keep quiet and do not show your phone to
-          others.
-        </p>
-      ) : null}
-
-      {inMatch && role && view.phase !== 'REVEALED' ? (
+      {inMatch && role && view.phase === 'NIGHT' ? (
         <div className="role-card">
           <p className="eyebrow">Your card</p>
           <p className="role-name">{wwRoleName(catalog, role)}</p>
@@ -209,35 +268,38 @@ export default function WerewolfGame({ view, seatId, players, onAction, onVote }
                 </button>
               </div>
             </div>
+          ) : inMatch ? (
+            <div className="night-card" aria-live="polite">
+              <p className="night-title">Night has fallen.</p>
+              <p className="night-hint">
+                Pretend to be busy or scroll your phone. Do not show your screen to others.
+              </p>
+            </div>
           ) : (
-            <p className="small" aria-live="polite">
-              Wait quietly. The night moves on by itself after each role acts.
-            </p>
+            <div className="night-card" aria-live="polite">
+              <p className="night-title">Night has fallen.</p>
+              <p className="night-hint">The players are taking their night turns. Stay quiet.</p>
+            </div>
           )}
         </>
       ) : null}
 
-      {view.phase === 'DISCUSSION' ? (
-        <>
-          <p className="ok">Day breaks.</p>
-          <p className="small">
-            Talk with the table. You may say anything, including what you saw. Do not show your phone to
-            others. The host starts the vote when everyone is ready.
-          </p>
-        </>
+      {inMatch && (view.phase === 'DISCUSSION' || view.phase === 'VOTE') && privateNotes.length > 0 ? (
+        <div className="notes">
+          <h3>Your private notes</h3>
+          <ul className="guide-list">
+            {privateNotes.map((line, index) => (
+              <li key={index}>{line}</li>
+            ))}
+          </ul>
+        </div>
       ) : null}
 
       {view.phase === 'VOTE' ? (
         <div className="stack">
-          <p className={inMatch && !myVote ? 'ok' : 'small'} aria-live="polite">
-            {inMatch
-              ? myVote
-                ? skippedVote
-                  ? 'You voted to skip. You can change your vote until the vote is revealed.'
-                  : `You voted for ${nameOf(myVote)}. You can change it until the vote is revealed.`
-                : 'Choose a player to vote for, or vote to skip.'
-              : 'The players are voting.'}{' '}
-            {votedCount} of {view.activeSeatIds.length} voted.
+          <p className="small" aria-live="polite">
+            {votedCount} of {view.activeSeatIds.length} voted. You can change your vote until the vote
+            is revealed.
           </p>
           {inMatch ? (
             <div className="choices" role="group" aria-label="Vote for a player or skip">
@@ -264,9 +326,8 @@ export default function WerewolfGame({ view, seatId, players, onAction, onVote }
           ) : null}
           <p className="small">
             A skip vote means no one is voted out. If more than half of the players vote to skip, the
-            skip wins.
+            skip wins. When every player has voted, the vote is revealed at once.
           </p>
-          <p className="small">When every player has voted, the vote is revealed at once.</p>
         </div>
       ) : null}
 
@@ -289,11 +350,8 @@ export default function WerewolfGame({ view, seatId, players, onAction, onVote }
       ) : null}
 
       {view.phase === 'REVEALED' ? (
-        <>
-          <p className={view.winnerSeatIds.length > 0 ? 'ok' : 'notice'}>
-            {view.outcomeTitle ?? 'Match revealed.'}
-          </p>
-          <p className="small">
+        <ResultOverlay eyebrow="Match revealed" title={view.outcomeTitle ?? 'Match revealed.'}>
+          <p className="result-line">
             {view.eliminatedSeatId
               ? `${nameOf(view.eliminatedSeatId)} was voted out.`
               : 'No one was voted out.'}{' '}
@@ -307,8 +365,12 @@ export default function WerewolfGame({ view, seatId, players, onAction, onVote }
           <div className="stack">
             <h3>Final cards</h3>
             <ul className="players compact">
-              {view.finalRoles.map((card) => (
-                <li key={card.seatId}>
+              {view.finalRoles.map((card, index) => (
+                <li
+                  className="reveal-item"
+                  key={card.seatId}
+                  style={{ animationDelay: `${index * 70}ms` }}
+                >
                   <span className="avatar">{nameOf(card.seatId).slice(0, 1).toUpperCase()}</span>
                   <span className="grow">
                     {nameOf(card.seatId)}
@@ -346,8 +408,16 @@ export default function WerewolfGame({ view, seatId, players, onAction, onVote }
               ))}
             </ul>
           </div>
-          <p className="small">Waiting for the host to start a new match.</p>
-        </>
+          {youAreHost && onNewMatch ? (
+            <div className="row row-wrap result-actions">
+              <button type="button" className="primary grow-btn" onClick={onNewMatch}>
+                New match
+              </button>
+            </div>
+          ) : (
+            <p className="small">Waiting for the host to start a new match.</p>
+          )}
+        </ResultOverlay>
       ) : null}
     </section>
   )
