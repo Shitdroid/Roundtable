@@ -107,6 +107,25 @@ class LoveLetterMatchTest {
     }
 
     @Test
+    fun baronComparisonIsSecretFromEveryoneElse() {
+        // hidden=Guard, a=Priest, b=Handmaid, c=Prince, a draws Baron.
+        val deck = listOf(1, 2, 4, 5, 3, 1, 1, 1, 1, 1, 1, 1)
+        val match = game(deck)
+        assertTrue(match.startMatch(listOf("a", "b", "c")))
+        assertTrue(LlCard.BARON in match.viewFor("a").hand)
+
+        assertNull(match.play("a", LlCard.BARON, "b", null))
+
+        assertEquals(2, match.viewFor("a").lastPlay?.revealed?.size)
+        assertEquals(2, match.viewFor("b").lastPlay?.revealed?.size)
+        assertTrue(match.viewFor("c").lastPlay?.revealed.orEmpty().isEmpty())
+        assertTrue(match.viewFor(null).lastPlay?.revealed.orEmpty().isEmpty())
+        // Everyone still learns who the Baron was played on and who is out.
+        assertEquals("b", match.viewFor("c").lastPlay?.targetSeatId)
+        assertEquals("a", match.viewFor("c").lastPlay?.eliminatedSeatId)
+    }
+
+    @Test
     fun handmaidProtectionBlocksTargetsAndEndsOnOwnTurn() {
         val deck = listOf(1, 1, 1, 1, 4, 2, 1, 2, 3, 3, 4, 5, 5, 6, 7, 8)
         val match = game(deck)

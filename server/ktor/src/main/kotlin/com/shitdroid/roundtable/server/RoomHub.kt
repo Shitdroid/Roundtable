@@ -50,6 +50,7 @@ data class SeatSnapshot(
     val connected: Boolean = false,
     val playerId: String = "",
     val isHost: Boolean = false,
+    val avatar: String? = null,
 )
 
 @Serializable
@@ -122,6 +123,7 @@ class RoomHub(
     private class Seat(
         val id: String,
         var name: String,
+        var avatar: String?,
         var token: String,
         val playerId: String,
         var session: DefaultWebSocketServerSession? = null,
@@ -191,6 +193,7 @@ class RoomHub(
                 seats[seatSnapshot.id] = Seat(
                     id = seatSnapshot.id,
                     name = seatSnapshot.name,
+                    avatar = sanitizeAvatar(seatSnapshot.avatar),
                     token = seatSnapshot.token,
                     playerId = seatSnapshot.playerId.ifBlank { seatSnapshot.token },
                     session = null,
@@ -229,6 +232,7 @@ class RoomHub(
                 SeatSnapshot(
                     id = seat.id,
                     name = seat.name,
+                    avatar = seat.avatar,
                     token = seat.token,
                     guess = guesses[seat.id],
                     connected = seat.connected,
@@ -309,6 +313,7 @@ class RoomHub(
                         var outcomePlayerId: String? = null
                         var replacedSession: DefaultWebSocketServerSession? = null
                         var roomFull = false
+                        var nameTaken = false
 
                         mutex.withLock {
                             val token = join.token
@@ -318,13 +323,16 @@ class RoomHub(
                                 null
                             }
                             val wantsHost = join.hostKey != null && join.hostKey == hostKey
-                            if (existing != null) {
+                            if (nameInUseLocked(name, existing?.id, sanitizePlayerId(join.playerId) ?: join.playerId)) {
+                                nameTaken = true
+                            } else if (existing != null) {
                                 if (existing.connected && existing.session != null && existing.session !== session) {
                                     replacedSession = existing.session
                                 }
                                 existing.session = session
                                 existing.connected = true
                                 existing.name = name
+                                sanitizeAvatar(join.avatar)?.let { existing.avatar = it }
                                 // The first player in a room is its host. A valid
                                 // connector key claims the host role for the play room.
                                 if (wantsHost || seats.values.none { it.isHost }) {
@@ -350,7 +358,7 @@ class RoomHub(
                                     if (isHost) {
                                         seats.values.forEach { it.isHost = false }
                                     }
-                                    seats[id] = Seat(id, name, newToken, newPlayerId, session, true, isHost)
+                                    seats[id] = Seat(id, name, sanitizeAvatar(join.avatar), newToken, newPlayerId, session, true, isHost)
                                     upsertScoreboardNameLocked(newPlayerId, name)
                                     outcomeSeatId = id
                                     outcomeToken = newToken
@@ -362,6 +370,15 @@ class RoomHub(
                             }
                         }
 
+                        if (nameTaken) {
+                            sendError(
+                                session,
+                                message.requestId,
+                                "NAME_TAKEN",
+                                "Someone at this table already uses that name. Pick another.",
+                            )
+                            continue
+                        }
                         if (roomFull) {
                             sendError(session, message.requestId, "ROOM_FULL", "This room is full.")
                             continue
@@ -420,15 +437,45 @@ class RoomHub(
                             )
                             continue
                         }
+                        var renameTaken = false
                         val renamed = mutex.withLock {
                             val seat = seats[id] ?: return@withLock false
+                            if (nameInUseLocked(newName, id, seat.playerId)) {
+                                renameTaken = true
+                                return@withLock false
+                            }
                             seat.name = newName
                             upsertScoreboardNameLocked(seat.playerId, newName)
                             _players.value = connectedPlayersLocked()
                             updateHostGameLocked()
                             true
                         }
-                        if (renamed) broadcastView()
+                        if (renameTaken) {
+                            sendError(
+                                session,
+                                message.requestId,
+                                "NAME_TAKEN",
+                                "Someone at this table already uses that name. Pick another.",
+                            )
+                        } else if (renamed) {
+                            broadcastView()
+                        }
+                    }
+
+                    MessageType.SET_AVATAR -> {
+                        val id = seatId ?: continue
+                        val avatar = sanitizeAvatar(message.avatar?.avatar)
+                        if (avatar == null) {
+                            sendError(session, message.requestId, "BAD_AVATAR", "Pick an avatar from the list.")
+                            continue
+                        }
+                        val changed = mutex.withLock {
+                            val seat = seats[id] ?: return@withLock false
+                            seat.avatar = avatar
+                            _players.value = connectedPlayersLocked()
+                            true
+                        }
+                        if (changed) broadcastView()
                     }
 
                     MessageType.GUESS -> {
@@ -486,6 +533,20 @@ class RoomHub(
                         val id = seatId ?: continue
                         actWerewolf(session, message.requestId, id) { seat ->
                             werewolf.submitAction(seat, message.wwAction?.targets.orEmpty())
+                        }
+                    }
+
+                    MessageType.WW_CONTINUE -> {
+                        val id = seatId ?: continue
+                        actWerewolf(session, message.requestId, id) { seat ->
+                            val forced = message.wwAction?.targets.orEmpty()
+                            val isHost = seats[seat]?.isHost == true
+                            val ok = if (forced.isNotEmpty() && isHost) {
+                                forced.map { werewolf.acknowledge(it) }.any { it }
+                            } else {
+                                werewolf.acknowledge(seat)
+                            }
+                            if (ok) null else "There is nothing to continue."
                         }
                     }
 
@@ -715,6 +776,17 @@ class RoomHub(
         if (changed) broadcastView()
     }
 
+    /**
+     * True if another player already has this name, ignoring case. A seat that is offline and
+     * belongs to the same person (same player id) does not count, so they can come back.
+     */
+    private fun nameInUseLocked(name: String, ownSeatId: String?, playerId: String?): Boolean =
+        seats.values.any { seat ->
+            seat.id != ownSeatId &&
+                seat.name.equals(name, ignoreCase = true) &&
+                !(!seat.connected && playerId != null && seat.playerId == playerId)
+        }
+
     suspend fun startWerewolfMatch() {
         val started = mutex.withLock {
             if (game != GAME_WEREWOLF) return@withLock false
@@ -750,7 +822,7 @@ class RoomHub(
         val reset = mutex.withLock {
             if (game != GAME_WEREWOLF) return@withLock false
             if (werewolf.phase == WwPhase.LOBBY) return@withLock false
-            werewolf.resetToLobby()
+            werewolf.endMatch()
             scoredWwRound = 0
             updateHostGameLocked()
             true
@@ -954,12 +1026,12 @@ class RoomHub(
             llRoundWinnerSeatIds = publicLoveLetter.roundWinnerSeatIds,
             llMatchWinnerSeatId = publicLoveLetter.matchWinnerSeatId,
             llActivePlayers = publicLoveLetter.activeSeatIds.mapNotNull { seatId ->
-                seats[seatId]?.let { PlayerView(it.id, it.name) }
+                seats[seatId]?.let { PlayerView(it.id, it.name, it.avatar) }
             },
             wwPhase = publicWerewolf.phase,
             wwRoundNumber = publicWerewolf.roundNumber,
             wwActivePlayers = publicWerewolf.activeSeatIds.mapNotNull { seatId ->
-                seats[seatId]?.let { PlayerView(it.id, it.name) }
+                seats[seatId]?.let { PlayerView(it.id, it.name, it.avatar) }
             },
             wwWinnerSeatIds = publicWerewolf.winnerSeatIds,
             hostSeatId = hostSeat?.id,
@@ -992,7 +1064,7 @@ class RoomHub(
     }
 
     private fun connectedPlayersLocked(): List<PlayerView> =
-        seats.values.filter { it.connected }.map { PlayerView(it.id, it.name) }
+        seats.values.filter { it.connected }.map { PlayerView(it.id, it.name, it.avatar) }
 
     private fun connectedCountLocked(): Int = seats.values.count { it.connected }
 
@@ -1143,6 +1215,10 @@ class RoomHub(
         return cleaned.takeIf { it.isNotEmpty() }?.take(MAX_NAME_LENGTH)
     }
 
+    /** An avatar id is a palette color and an emblem name, like "c3-tree". Anything else is ignored. */
+    private fun sanitizeAvatar(raw: String?): String? =
+        raw?.takeIf { AVATAR_PATTERN.matches(it) }
+
     private fun sanitizePlayerId(raw: String?): String? {
         if (raw == null || raw.length !in 8..64) return null
         if (!raw.all { it.isLetterOrDigit() || it == '-' || it == '_' }) return null
@@ -1163,6 +1239,8 @@ class RoomHub(
     }
 
     companion object {
+        /** Palette color 0 to 7, then an emblem name. The web client owns the list of emblems. */
+        private val AVATAR_PATTERN = Regex("^c[0-7]-[a-z]{2,12}$")
         const val DEFAULT_TURN_MILLIS = 60_000L
     }
 }

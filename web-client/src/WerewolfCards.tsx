@@ -24,7 +24,7 @@ export const ROLE_TAGS: Record<string, string> = {
   VILLAGER: 'Find the wolves',
 }
 
-function RoleArt({ role }: { role: string }) {
+function RoleArt({ role, name }: { role: string; name: string }) {
   const common = {
     viewBox: '0 0 64 64',
     'aria-hidden': true,
@@ -56,11 +56,15 @@ function RoleArt({ role }: { role: string }) {
         </svg>
       )
     case 'ROBBER':
+      // A masked thief with a beanie: reads as "robber" at a glance.
       return (
         <svg {...common}>
-          <path d="M22 20 C13 30 11 46 19 54 H45 C53 46 51 30 42 20 Z" {...soft} />
-          <path d="M23 20 L32 13 L41 20" />
-          <path d="M27 38 H37 M32 33 V43" />
+          <path d="M15 24 C15 8 49 8 49 24 Z" {...soft} />
+          <path d="M20 17 L22 24 M32 12 V24 M44 17 L42 24" />
+          <path d="M9 30 C17 26 24 30 32 30 C40 30 47 26 55 30 C55 44 47 49 41 45 C37 42 35 40 32 40 C29 40 27 42 23 45 C17 49 9 44 9 30 Z" {...soft} />
+          <ellipse cx="22" cy="35" rx="4.5" ry="3" fill="#fbf3df" />
+          <ellipse cx="42" cy="35" rx="4.5" ry="3" fill="#fbf3df" />
+          <path d="M26 54 H38" />
         </svg>
       )
     case 'TROUBLEMAKER':
@@ -95,12 +99,22 @@ function RoleArt({ role }: { role: string }) {
           <path d="M10 54 H54" />
         </svg>
       )
-    default:
+    case 'VILLAGER':
       return (
         <svg {...common}>
           <path d="M9 33 L32 12 L55 33" />
           <path d="M15 29 V53 H49 V29" {...soft} />
           <path d="M27 53 V40 H37 V53" {...solid} stroke="none" />
+        </svg>
+      )
+    default:
+      // A role without its own art yet: a seal with its first letter.
+      return (
+        <svg {...common}>
+          <circle cx="32" cy="32" r="22" {...soft} />
+          <text x="32" y="42" textAnchor="middle" fontSize="28" fontWeight="700" fill="currentColor" stroke="none" fontFamily="Georgia, serif">
+            {(name.trim()[0] ?? '?').toUpperCase()}
+          </text>
         </svg>
       )
   }
@@ -130,7 +144,14 @@ function SideSeal({ side }: { side: string }) {
 /** One role card. Size follows the width of the parent. */
 export function RoleFace({ role, name, side }: { role: WwRoleId | string; name: string; side: string }) {
   return (
-    <span className="tb-card" style={{ ['--ca' as string]: ROLE_COLORS[role] ?? '#6d5642' }}>
+    <span
+      className="tb-card"
+      style={{
+        ['--ca' as string]: ROLE_COLORS[role] ?? '#6d5642',
+        // Long names shrink so they never push the side seal off the card.
+        ['--nf' as string]: name.length >= 11 ? '8.6cqw' : name.length >= 9 ? '10cqw' : '12.5cqw',
+      }}
+    >
       <span className="tb-card-in">
         <span className="tb-card-top">
           <span className="tb-card-name">{name}</span>
@@ -139,7 +160,7 @@ export function RoleFace({ role, name, side }: { role: WwRoleId | string; name: 
           </span>
         </span>
         <span className="tb-card-art">
-          <RoleArt role={role} />
+          <RoleArt role={role} name={name} />
         </span>
         <span className="tb-card-tag">{ROLE_TAGS[role] ?? ''}</span>
       </span>

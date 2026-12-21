@@ -14,6 +14,13 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class WerewolfMatchTest {
+    /** Acts and then reads the result, as a player would, so the night moves on. */
+    private fun WerewolfMatch.actAndRead(seatId: String, targets: List<String>): String? {
+        val error = submitAction(seatId, targets)
+        if (error == null) acknowledge(seatId)
+        return error
+    }
+
     private fun fixedDeal(count: Int): WerewolfMatch = WerewolfMatch(shuffle = { it }).also {
         assertTrue(it.startMatch((1..count).map { n -> "s$n" }))
     }
@@ -73,7 +80,7 @@ class WerewolfMatchTest {
         // The lone Werewolf acts first and skips the center look.
         assertEquals(WwRole.WEREWOLF, match.viewFor("s3").nightStep)
         assertNull(match.viewFor("s3").pendingAction)
-        assertNull(match.submitAction("s1", emptyList()))
+        assertNull(match.actAndRead("s1", emptyList()))
 
         assertEquals(WwRole.SEER, match.viewFor("s3").nightStep)
         assertNull(match.viewFor("s3").pendingAction)
@@ -85,7 +92,7 @@ class WerewolfMatchTest {
 
         // Only the Seer can act now.
         assertEquals("Choose one player or two center cards.", match.submitAction("s2", listOf("s2")))
-        assertNull(match.submitAction("s2", listOf("s1")))
+        assertNull(match.actAndRead("s2", listOf("s1")))
         val seerView = match.viewFor("s2")
         val seerNote = seerView.notes.firstOrNull { it.kind == WwNoteKind.SAW_ROLE }
         assertNotNull(seerNote)
@@ -97,12 +104,12 @@ class WerewolfMatchTest {
         // Robber does not swap.
         assertNull(match.viewFor("s4").pendingAction)
         assertEquals(WwActionKind.SWAP_SELF_OTHER, match.viewFor("s3").pendingAction?.modes?.single()?.kind)
-        assertNull(match.submitAction("s3", emptyList()))
+        assertNull(match.actAndRead("s3", emptyList()))
         assertEquals(WwRole.ROBBER, match.viewFor("s3").role)
         assertEquals(WwRole.TROUBLEMAKER, match.viewFor("s3").nightStep)
 
         // Troublemaker swaps s1 and s5. Neither is told.
-        assertNull(match.submitAction("s4", listOf("s1", "s5")))
+        assertNull(match.actAndRead("s4", listOf("s1", "s5")))
         assertEquals(WwPhase.DISCUSSION, match.viewFor("s1").phase)
         assertNull(match.viewFor("s1").nightStep)
         assertEquals(WwRole.WEREWOLF, match.viewFor("s1").role)
@@ -112,7 +119,9 @@ class WerewolfMatchTest {
         assertNull(match.viewFor(null).role)
         assertTrue(match.viewFor(null).finalRoles.isEmpty())
         assertTrue(match.viewFor(null).notes.isEmpty())
-        assertTrue(match.viewFor("s1").notes.isEmpty())
+        // The dealt lone Werewolf is told so at night. The Troublemaker records the swap for themself only.
+        assertEquals(listOf(WwNoteKind.LONE_WEREWOLF), match.viewFor("s1").notes.map { it.kind })
+        assertEquals(listOf(WwNoteKind.SWAPPED_TWO), match.viewFor("s4").notes.map { it.kind })
         assertTrue(match.viewFor("s2").notes.none { it.kind == WwNoteKind.TEAMMATE })
 
         assertTrue(match.startVote())
@@ -152,18 +161,19 @@ class WerewolfMatchTest {
         )
         assertNull(match.viewFor(null).role)
 
-        assertNull(match.submitAction("s3", listOf("s1")))
-        assertNull(match.submitAction("s4", listOf("s7")))
+        assertNull(match.actAndRead("s3", listOf("s1")))
+        assertNull(match.actAndRead("s4", listOf("s7")))
         // The Robber learns the new card. The villager is not told.
         assertEquals(WwRole.VILLAGER, match.viewFor("s4").role)
         assertEquals(
             WwRole.VILLAGER,
-            match.viewFor("s4").notes.first { it.kind == WwNoteKind.YOUR_CARD }.role,
+            match.viewFor("s4").notes.first { it.kind == WwNoteKind.ROBBED }.role,
         )
+        assertEquals("s7", match.viewFor("s4").notes.first { it.kind == WwNoteKind.ROBBED }.seatId)
         assertEquals(WwRole.VILLAGER, match.viewFor("s7").role)
         assertTrue(match.viewFor("s7").notes.isEmpty())
         // Troublemaker does not swap.
-        assertNull(match.submitAction("s5", emptyList()))
+        assertNull(match.actAndRead("s5", emptyList()))
         assertEquals(WwPhase.DISCUSSION, match.phase)
         // The Insomniac sees their own final card after all swaps.
         assertEquals(
@@ -195,12 +205,12 @@ class WerewolfMatchTest {
     fun disconnectedRoleHoldersAreSkippedAndMissingVotesAbstain() {
         val match = fixedDeal(5)
         // The lone Werewolf skips the center look.
-        assertNull(match.submitAction("s1", emptyList()))
+        assertNull(match.actAndRead("s1", emptyList()))
         // Seer and Robber are gone; the Troublemaker is still connected.
         match.skipUnavailable(setOf("s1", "s4", "s5"))
         assertEquals(WwRole.TROUBLEMAKER, match.viewFor("s4").nightStep)
         assertEquals(WwActionKind.SWAP_TWO_OTHERS, match.viewFor("s4").pendingAction?.modes?.single()?.kind)
-        assertNull(match.submitAction("s4", listOf("s1", "s5")))
+        assertNull(match.actAndRead("s4", listOf("s1", "s5")))
         assertEquals(WwPhase.DISCUSSION, match.phase)
         assertTrue(match.startVote())
         assertNull(match.vote("s3", "s5"))
@@ -218,14 +228,14 @@ class WerewolfMatchTest {
     @Test
     fun voteRulesRejectBadTargetsAndAllowSkip() {
         val match = fixedDeal(3)
-        assertNull(match.submitAction("s1", emptyList()))
-        assertNull(match.submitAction("s2", listOf("s1")))
+        assertNull(match.actAndRead("s1", emptyList()))
+        assertNull(match.actAndRead("s2", listOf("s1")))
         assertEquals(WwPhase.DISCUSSION, match.phase)
         assertEquals("The vote is not open.", match.vote("s1", "s2"))
         assertTrue(match.startVote())
         val match2 = fixedDeal(3)
-        assertNull(match2.submitAction("s1", emptyList()))
-        assertNull(match2.submitAction("s2", listOf("s1")))
+        assertNull(match2.actAndRead("s1", emptyList()))
+        assertNull(match2.actAndRead("s2", listOf("s1")))
         assertTrue(match2.startVote())
         assertEquals("You cannot vote for yourself.", match2.vote("s1", "s1"))
         assertEquals("Choose a player in this match.", match2.vote("s1", "s9"))
@@ -238,8 +248,8 @@ class WerewolfMatchTest {
     @Test
     fun snapshotRestoresMidNightAndReveal() {
         val match = fixedDeal(5)
-        assertNull(match.submitAction("s1", emptyList()))
-        assertNull(match.submitAction("s2", listOf("s1")))
+        assertNull(match.actAndRead("s1", emptyList()))
+        assertNull(match.actAndRead("s2", listOf("s1")))
         val saved = match.snapshot()
         val restored = WerewolfMatch(shuffle = { it })
         restored.restore(saved)
@@ -249,8 +259,8 @@ class WerewolfMatchTest {
             restored.viewFor("s2").notes.first { it.kind == WwNoteKind.SAW_ROLE }.role,
         )
         assertEquals(WwActionKind.SWAP_SELF_OTHER, restored.viewFor("s3").pendingAction?.modes?.single()?.kind)
-        assertNull(restored.submitAction("s3", emptyList()))
-        assertNull(restored.submitAction("s4", listOf("s1", "s5")))
+        assertNull(restored.actAndRead("s3", emptyList()))
+        assertNull(restored.actAndRead("s4", listOf("s1", "s5")))
         assertTrue(restored.startVote())
         assertTrue(restored.finishVote())
         val finalSaved = restored.snapshot()
@@ -262,8 +272,8 @@ class WerewolfMatchTest {
     @Test
     fun removingPlayersCanResetTheMatch() {
         val match = fixedDeal(5)
-        assertNull(match.submitAction("s1", emptyList()))
-        assertNull(match.submitAction("s2", listOf("s1")))
+        assertNull(match.actAndRead("s1", emptyList()))
+        assertNull(match.actAndRead("s2", listOf("s1")))
         assertTrue(match.removeSeat("s3"))
         // The Robber left, so the Troublemaker is next.
         assertEquals(WwRole.TROUBLEMAKER, match.viewFor("s4").nightStep)
@@ -292,8 +302,8 @@ class WerewolfMatchTest {
         val wolfAction = match.viewFor("s1").pendingAction
         assertNotNull(wolfAction)
         assertEquals(WwActionKind.INSPECT_CENTER, wolfAction.modes.single().kind)
-        assertNull(match.submitAction("s1", emptyList()))
-        assertTrue(match.viewFor("s1").notes.isEmpty())
+        assertNull(match.actAndRead("s1", emptyList()))
+        assertEquals(listOf(WwNoteKind.LONE_WEREWOLF), match.viewFor("s1").notes.map { it.kind })
 
         assertEquals(WwRole.DRUNK, match.viewFor("s2").nightStep)
         val action = match.viewFor("s2").pendingAction
@@ -305,11 +315,12 @@ class WerewolfMatchTest {
         assertNull(match.viewFor("s3").pendingAction)
 
         assertEquals("Choose a center card.", match.submitAction("s2", listOf("s1")))
-        assertNull(match.submitAction("s2", listOf("center:0")))
+        assertNull(match.actAndRead("s2", listOf("center:0")))
         assertEquals(WwPhase.DISCUSSION, match.phase)
-        // The Drunk does not look at the new card and is not told.
+        // The Drunk does not look at the new card. They only record which card they swapped with.
         assertEquals(WwRole.DRUNK, match.viewFor("s2").role)
-        assertTrue(match.viewFor("s2").notes.isEmpty())
+        assertEquals(listOf(WwNoteKind.SWAPPED_CENTER), match.viewFor("s2").notes.map { it.kind })
+        assertNull(match.viewFor("s2").notes.single().role)
 
         assertTrue(match.startVote())
         assertTrue(match.finishVote())
@@ -396,7 +407,7 @@ class WerewolfMatchTest {
         assertNull(match.viewFor("s2").pendingAction)
 
         assertEquals("Choose a center card.", match.submitAction("s1", listOf("s2")))
-        assertNull(match.submitAction("s1", listOf("center:1")))
+        assertNull(match.actAndRead("s1", listOf("center:1")))
         assertEquals(WwPhase.DISCUSSION, match.phase)
         val note = match.viewFor("s1").notes.single { it.kind == WwNoteKind.SAW_ROLE }
         assertEquals("Middle card", note.label)
@@ -451,7 +462,7 @@ class WerewolfMatchTest {
         assertEquals(2, centerMode.choose)
 
         assertEquals("Choose one player or two center cards.", match.submitAction("s3", listOf("center:0")))
-        assertNull(match.submitAction("s3", listOf("center:0", "center:1")))
+        assertNull(match.actAndRead("s3", listOf("center:0", "center:1")))
         assertEquals(WwPhase.DISCUSSION, match.phase)
         val notes = match.viewFor("s3").notes.filter { it.kind == WwNoteKind.SAW_ROLE }
         assertEquals(listOf("Left card", "Middle card"), notes.map { it.label })
@@ -513,7 +524,7 @@ class WerewolfMatchTest {
             ),
         )
         assertTrue(match.startMatch(listOf("s1", "s2", "s3")))
-        assertNull(match.submitAction("s2", emptyList()))
+        assertNull(match.actAndRead("s2", emptyList()))
         assertTrue(match.startVote())
         assertNull(match.vote("s1", "s2"))
         assertNull(match.vote("s2", "s1"))
@@ -574,7 +585,7 @@ class WerewolfMatchTest {
             ),
         )
         assertTrue(match.startMatch(listOf("s1", "s2", "s3")))
-        assertNull(match.submitAction("s2", emptyList()))
+        assertNull(match.actAndRead("s2", emptyList()))
         assertTrue(match.startVote())
         assertNull(match.vote("s1", null))
         assertNull(match.vote("s2", null))
@@ -585,5 +596,99 @@ class WerewolfMatchTest {
         assertEquals(listOf("s2"), revealed.winnerSeatIds)
         assertEquals("The Werewolves win!", revealed.outcomeTitle)
         assertEquals("No single Werewolf was voted out, so every Werewolf wins.", revealed.outcomeDetail)
+    }
+
+    @Test
+    fun nightWaitsUntilTheActorHasReadTheirResult() {
+        // 5 players: s1 wolf, s2 seer, s3 robber, s4 troublemaker, s5 villager.
+        val match = fixedDeal(5)
+        assertNull(match.submitAction("s1", emptyList()))
+        assertNull(match.submitAction("s2", listOf("s1")))
+        // The Seer must read first. Nobody else gets a turn and the day does not start.
+        assertEquals(WwPhase.NIGHT, match.phase)
+        assertEquals(listOf("s2"), match.viewFor("s3").waitingOn)
+        assertNull(match.viewFor("s3").pendingAction)
+        assertEquals("Wait for the night to move on.", match.submitAction("s3", emptyList()))
+        val review = match.viewFor("s2").review
+        assertEquals(WwRole.WEREWOLF, review.single().role)
+        assertTrue(match.viewFor("s3").review.isEmpty())
+        assertFalse(match.acknowledge("s3"))
+        assertTrue(match.acknowledge("s2"))
+        assertTrue(match.viewFor("s2").review.isEmpty())
+        assertNotNull(match.viewFor("s3").pendingAction)
+    }
+
+    @Test
+    fun leavingOrDisconnectingWhileReadingDoesNotStallTheNight() {
+        val match = fixedDeal(5)
+        assertNull(match.submitAction("s1", emptyList()))
+        assertNull(match.submitAction("s2", listOf("s1")))
+        match.skipUnavailable(setOf("s1", "s3", "s4", "s5"))
+        assertEquals(emptyList(), match.viewFor("s3").waitingOn)
+        assertNotNull(match.viewFor("s3").pendingAction)
+    }
+
+    @Test
+    fun troublemakerAndRobberKeepPrivateNotesOfTheirSwaps() {
+        val match = fixedDeal(5)
+        assertNull(match.actAndRead("s1", emptyList()))
+        assertNull(match.actAndRead("s2", listOf("s1")))
+        assertNull(match.actAndRead("s3", listOf("s1")))
+        // The Robber took the Werewolf card. They are a Werewolf now, but not told who else is.
+        val robber = match.viewFor("s3")
+        assertEquals(WwRole.WEREWOLF, robber.role)
+        assertEquals(listOf(WwNoteKind.ROBBED), robber.notes.map { it.kind })
+        assertTrue(robber.notes.none { it.kind == WwNoteKind.LONE_WEREWOLF || it.kind == WwNoteKind.TEAMMATE })
+        assertNull(match.actAndRead("s4", listOf("s2", "s5")))
+        val maker = match.viewFor("s4").notes.single()
+        assertEquals(WwNoteKind.SWAPPED_TWO, maker.kind)
+        assertEquals(setOf("s2", "s5"), setOf(maker.seatId, maker.otherSeatId))
+        assertTrue(match.viewFor("s5").notes.isEmpty())
+        // The robbed Werewolf still holds what they learned at night.
+        assertEquals(listOf(WwNoteKind.LONE_WEREWOLF), match.viewFor("s1").notes.map { it.kind })
+    }
+
+    @Test
+    fun timelineIsOnlyVisibleAfterTheRevealAndKeepsNightOrder() {
+        val match = fixedDeal(5)
+        assertNull(match.actAndRead("s1", emptyList()))
+        assertNull(match.actAndRead("s2", listOf("s1")))
+        assertNull(match.actAndRead("s3", listOf("s1")))
+        assertNull(match.actAndRead("s4", listOf("s2", "s5")))
+        assertEquals(WwPhase.DISCUSSION, match.phase)
+        assertTrue(match.viewFor("s1").timeline.isEmpty())
+        assertTrue(match.startVote())
+        assertTrue(match.finishVote())
+        val events = match.viewFor("s1").timeline
+        assertEquals(
+            listOf("DEALT", "WEREWOLVES", "SKIPPED", "LOOKED", "ROBBED", "SWAPPED_TWO"),
+            events.map { it.kind },
+        )
+        assertEquals("s2", events[3].seatId)
+        assertEquals(listOf(WwRole.WEREWOLF), events[3].seen)
+        assertEquals(listOf(WwRole.WEREWOLF), events[4].seen)
+        assertEquals(listOf("s2", "s5"), events[5].targets.map { it.id })
+        // Every step carries the table as it stood afterward: the Robber's swap and the final layout.
+        assertEquals(WwRole.ROBBER, events[0].cards.first { it.seatId == "s3" }.role)
+        assertEquals(WwRole.WEREWOLF, events[4].cards.first { it.seatId == "s3" }.role)
+        assertEquals(WwRole.ROBBER, events[4].cards.first { it.seatId == "s1" }.role)
+        assertEquals(3, events[0].center.size)
+        assertEquals(match.viewFor("s1").finalRoles, events.last().cards)
+    }
+
+    @Test
+    fun lastDeckIsRememberedForTheNextMatch() {
+        val match = WerewolfMatch(shuffle = { it })
+        val deck = listOf(
+            WwRole.WEREWOLF, WwRole.WEREWOLF, WwRole.SEER,
+            WwRole.TANNER, WwRole.VILLAGER, WwRole.VILLAGER,
+        )
+        assertTrue(match.setDeck(deck, 3))
+        assertTrue(match.startMatch(listOf("s1", "s2", "s3")))
+        match.endMatch()
+        assertEquals(WwPhase.LOBBY, match.phase)
+        assertEquals(deck, match.viewFor("s1").deckRoles)
+        assertTrue(match.startMatch(listOf("s1", "s2", "s3")))
+        assertEquals(deck, match.viewFor("s1").deckRoles)
     }
 }

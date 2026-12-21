@@ -1,5 +1,6 @@
 package com.shitdroid.roundtable.server
 
+import com.shitdroid.roundtable.protocol.AvatarPayload
 import com.shitdroid.roundtable.protocol.ClientMessage
 import com.shitdroid.roundtable.protocol.GAME_LOVE_LETTER
 import com.shitdroid.roundtable.protocol.GAME_SECRET_NUMBER
@@ -565,6 +566,34 @@ class RoomServerTest {
     }
 
     @Test
+    fun avatarIsChosenOnJoinChangedLaterAndBadOnesAreRejected() = testApplication {
+        val hub = RoomHub(room.roomId)
+        application { roundtableModule(room, assets, hub = hub) }
+        val wsClient = createClient { install(WebSockets) }
+
+        wsClient.webSocket("/ws") {
+            val maya = this
+            send(joinMessage("Maya", requestId = "m1", playerId = "player-maya-1", avatar = "c3-tree"))
+            val mayaSeat = assertNotNull(receiveServerMessage().joined?.seatId)
+            val first = maya.awaitView { it.players.size == 1 }
+            assertEquals("c3-tree", first.players.first { it.seatId == mayaSeat }.avatar)
+
+            maya.send(avatarMessage("c5-star"))
+            val changed = maya.awaitView { view -> view.players.any { it.avatar == "c5-star" } }
+            assertEquals(mayaSeat, changed.players.first { it.avatar == "c5-star" }.seatId)
+
+            maya.send(avatarMessage("<script>"))
+            maya.awaitError("BAD_AVATAR")
+
+            wsClient.webSocket("/ws") {
+                send(joinMessage("Ari", requestId = "a1", playerId = "player-ari-1", avatar = "nonsense"))
+                val view = awaitView { it.players.size == 2 }
+                assertEquals(null, view.players.first { it.name == "Ari" }.avatar)
+            }
+        }
+    }
+
+    @Test
     fun secretNumberWinCountsOnScoreboardAndSurvivesRestore() = testApplication {
         val hub = RoomHub(room.roomId)
         application { roundtableModule(room, assets, hub = hub) }
@@ -699,6 +728,42 @@ class RoomServerTest {
         }
     }
 
+    @Test
+    fun twoPlayersCannotShareANameButAnOfflinePlayerCanComeBack() = testApplication {
+        val hub = RoomHub(room.roomId)
+        application { roundtableModule(room, assets, hub = hub) }
+        val wsClient = createClient { install(WebSockets) }
+
+        wsClient.webSocket("/ws") {
+            val maya = this
+            send(joinMessage("Maya", requestId = "m1", playerId = "player-maya-1"))
+            assertNotNull(receiveServerMessage().joined?.seatId)
+            maya.awaitView { it.players.size == 1 }
+
+            // Same name, any case or spacing, is refused.
+            wsClient.webSocket("/ws") {
+                send(joinMessage("  maYA ", requestId = "x1", playerId = "player-other-1"))
+                awaitError("NAME_TAKEN")
+            }
+
+            wsClient.webSocket("/ws") {
+                send(joinMessage("Ari", requestId = "a1", playerId = "player-ari-1"))
+                assertNotNull(receiveServerMessage().joined?.seatId)
+                // Renaming into someone else's name is refused too, and the old name stays.
+                send(renameMessage("MAYA"))
+                awaitError("NAME_TAKEN")
+                send(renameMessage("Ari B"))
+                maya.awaitView { view -> view.players.any { it.name == "Ari B" } }
+            }
+        }
+
+        // Maya left. Her own device comes back by player id without a token and gets her name back.
+        wsClient.webSocket("/ws") {
+            send(joinMessage("Maya", requestId = "m2", playerId = "player-maya-1"))
+            assertNotNull(receiveServerMessage().joined?.seatId)
+        }
+    }
+
     private fun joinMessage(
         name: String,
         roomId: String = room.roomId,
@@ -706,13 +771,14 @@ class RoomServerTest {
         token: String? = null,
         hostKey: String? = null,
         playerId: String? = null,
+        avatar: String? = null,
     ): Frame.Text = Frame.Text(
         json.encodeToString(
             ClientMessage.serializer(),
             ClientMessage(
                 type = MessageType.JOIN,
                 requestId = requestId,
-                join = JoinPayload(name = name, roomId = roomId, token = token, hostKey = hostKey, playerId = playerId),
+                join = JoinPayload(name = name, roomId = roomId, token = token, hostKey = hostKey, playerId = playerId, avatar = avatar),
             ),
         ),
     )
@@ -721,6 +787,13 @@ class RoomServerTest {
         json.encodeToString(
             ClientMessage.serializer(),
             ClientMessage(type = MessageType.GUESS, guess = GuessPayload(value)),
+        ),
+    )
+
+    private fun avatarMessage(avatar: String): Frame.Text = Frame.Text(
+        json.encodeToString(
+            ClientMessage.serializer(),
+            ClientMessage(type = MessageType.SET_AVATAR, avatar = AvatarPayload(avatar)),
         ),
     )
 

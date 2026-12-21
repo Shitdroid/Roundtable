@@ -5,14 +5,15 @@ import {
   type InfoTabKind,
   PlayersDrawer,
   ScoresDrawer,
-  ThemeDrawer,
+  SettingsDrawer,
+  DeckDrawer,
   type ConfirmRequest,
   type DrawerKind,
-  werewolfDeckReady,
-  type HostControls,
 } from './Drawers'
 import LoveLetterGame from './LoveLetterGame'
 import JoinScreen from './JoinScreen'
+import { AvatarsContext } from './TableShell'
+import { loadAvatar, saveAvatar } from './avatars'
 import Lobby from './Lobby'
 import TableShell, { type TableSkin } from './TableShell'
 import SecretNumberGame from './SecretNumberGame'
@@ -21,7 +22,6 @@ import {
   HOST_ACTIONS,
   LL_MAX_PLAYERS,
   PROTOCOL_VERSION,
-  WW_MAX_CENTER,
   WW_MAX_PLAYERS,
   WW_MIN_PLAYERS,
   type ClientMessage,
@@ -34,7 +34,6 @@ import {
   type ServerMessage,
   type WerewolfView,
 } from './protocol'
-import { applyTheme, loadTheme, saveTheme, type ThemeState } from './theme'
 
 type Status = 'idle' | 'connecting' | 'joined' | 'reconnecting'
 
@@ -47,6 +46,7 @@ const STOP_RECONNECT_CODES = new Set([
   'ROOM_NOT_FOUND',
   'ROOM_FULL',
   'BAD_NAME',
+  'NAME_TAKEN',
   'UPDATE_REQUIRED',
   'FORBIDDEN_ORIGIN',
 ])
@@ -147,6 +147,29 @@ function loadPlayerId(): string {
   }
 }
 
+const SKIN_COLORS: Record<TableSkin, string> = { walnut: '#261811', night: '#0f1424', plum: '#1f1124' }
+
+const MOTION_KEY = 'roundtable.reduceMotion'
+
+/** Reduce motion starts from the phone's own setting until the player picks one. */
+function loadReduceMotion(): boolean {
+  try {
+    const saved = window.localStorage.getItem(MOTION_KEY)
+    if (saved) return saved === 'on'
+  } catch {
+    // Ignore.
+  }
+  return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
+}
+
+function saveReduceMotion(enabled: boolean) {
+  try {
+    window.localStorage.setItem(MOTION_KEY, enabled ? 'on' : 'off')
+  } catch {
+    // Ignore.
+  }
+}
+
 function loadAlertsEnabled(): boolean {
   try {
     return window.localStorage.getItem(ALERTS_KEY) !== 'off'
@@ -234,7 +257,9 @@ export default function App() {
   const [infoTab, setInfoTab] = useState<InfoTabKind>('how')
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null)
   const [hostKey] = useState(() => loadHostKey(roomId))
-  const [theme, setTheme] = useState<ThemeState>(loadTheme)
+  const [avatar, setAvatar] = useState<string>(loadAvatar)
+  const avatarRef = useRef(avatar)
+  const [reduceMotion, setReduceMotion] = useState<boolean>(loadReduceMotion)
   const [alertsEnabled, setAlertsEnabled] = useState<boolean>(loadAlertsEnabled)
   const [shareLabel, setShareLabel] = useState('')
 
@@ -252,9 +277,9 @@ export default function App() {
   const shareLabelTimerRef = useRef<number | null>(null)
 
   useEffect(() => {
-    applyTheme(theme)
-    saveTheme(theme)
-  }, [theme])
+    document.documentElement.classList.toggle('reduce-motion', reduceMotion)
+    saveReduceMotion(reduceMotion)
+  }, [reduceMotion])
 
   useEffect(() => {
     return () => {
@@ -320,6 +345,7 @@ export default function App() {
           token: tokenRef.current || undefined,
           hostKey: hostKeyRef.current || undefined,
           playerId: playerIdRef.current,
+          avatar: avatarRef.current,
         },
       }
       socket.send(JSON.stringify(message))
@@ -538,6 +564,16 @@ export default function App() {
       type: 'HOST_ACTION',
       hostAction: { action, game: actionGame, wwDeck },
     }
+    socket.send(JSON.stringify(message))
+  }
+
+  function changeAvatar(next: string) {
+    setAvatar(next)
+    avatarRef.current = next
+    saveAvatar(next)
+    const socket = socketRef.current
+    if (!socket || socket.readyState !== WebSocket.OPEN || !seatId) return
+    const message: ClientMessage = { v: PROTOCOL_VERSION, type: 'SET_AVATAR', avatar: { avatar: next } }
     socket.send(JSON.stringify(message))
   }
 
@@ -796,35 +832,6 @@ export default function App() {
         ? llPhase === 'LOBBY'
         : wwPhase === 'LOBBY'
 
-  const hostControls: HostControls | null =
-    youAreHost && status === 'joined'
-      ?         {
-          game,
-          games,
-          roundState,
-          loveLetter,
-          werewolf,
-          playerCount: players.length,
-          guessedCount: guessedSeatIds.length,
-          scoreCount: scoreboard.entries.length,
-          onSelectGame: askSelectGame,
-          onStartRound: () => sendHostAction(HOST_ACTIONS.START_ROUND),
-          onReveal: askRevealRound,
-          onNewRound: () => sendHostAction(HOST_ACTIONS.NEW_ROUND),
-          onStartMatch: () => sendHostAction(HOST_ACTIONS.START_LL_MATCH),
-          onNextRound: () => sendHostAction(HOST_ACTIONS.NEXT_LL_ROUND),
-          onNewMatch: askNewLoveLetterMatch,
-          onSetWwDeck: (roles, centerCount) =>
-            sendHostAction(HOST_ACTIONS.SET_WW_DECK, undefined, { roles, centerCount }),
-          onResetWwDeck: () => sendHostAction(HOST_ACTIONS.RESET_WW_DECK),
-          onStartWwMatch: () => sendHostAction(HOST_ACTIONS.START_WW_MATCH),
-          onStartWwVote: () => sendHostAction(HOST_ACTIONS.START_WW_VOTE),
-          onFinishWwVote: askFinishWerewolfVote,
-          onNewWwMatch: askNewWerewolfMatch,
-          onResetScores: askResetScores,
-        }
-      : null
-
   useEffect(() => {
     const savedName = loadSavedName()
     const savedToken = loadSavedToken(roomId)
@@ -883,10 +890,9 @@ export default function App() {
           youAreHost={youAreHost}
           kickDisabled={kickDisabled}
           kickDisabledReason="You cannot kick a player during a round or match."
-          host={hostControls}
-          alertsEnabled={alertsEnabled}
           shareLabel={shareLabel}
-          onToggleAlerts={toggleAlerts}
+          avatar={avatar}
+          onAvatar={changeAvatar}
           onShare={shareRoom}
           onRename={askRename}
           onKick={askKick}
@@ -918,13 +924,36 @@ export default function App() {
         />
       ) : null}
 
-      {drawer === 'theme' ? (
-        <ThemeDrawer theme={theme} onChange={setTheme} onClose={() => setDrawer(null)} />
+      {drawer === 'deck' ? (
+        <DeckDrawer
+          ww={werewolf}
+          playerCount={players.length}
+          onSetDeck={(roles, centerCount) => sendHostAction(HOST_ACTIONS.SET_WW_DECK, undefined, { roles, centerCount })}
+          onResetDeck={() => sendHostAction(HOST_ACTIONS.RESET_WW_DECK)}
+          onStart={() => {
+            sendHostAction(HOST_ACTIONS.START_WW_MATCH)
+            setDrawer(null)
+          }}
+          onClose={() => setDrawer(null)}
+        />
+      ) : null}
+
+      {drawer === 'settings' ? (
+        <SettingsDrawer
+          alertsEnabled={alertsEnabled}
+          reduceMotion={reduceMotion}
+          onToggleAlerts={toggleAlerts}
+          onToggleReduceMotion={() => setReduceMotion((current) => !current)}
+          onClose={() => setDrawer(null)}
+        />
       ) : null}
 
       {confirm ? <ConfirmDialog request={confirm} onCancel={() => setConfirm(null)} /> : null}
     </>
   )
+
+  const avatarMap: Record<string, string | null | undefined> = {}
+  for (const player of players) avatarMap[player.seatId] = player.avatar
 
   // One screen at a time: join, lobby, the table (Love Letter, Werewolf), or the old page (Secret Number in play).
   const seated =
@@ -934,7 +963,7 @@ export default function App() {
     : inLobby
       ? 'lobby'
       : 'table'
-  const skin: TableSkin = game === 'WEREWOLF' ? 'night' : 'walnut'
+  const skin: TableSkin = game === 'WEREWOLF' ? 'night' : game === 'SECRET_NUMBER' ? 'plum' : 'walnut'
   const tableLook = true
 
   useEffect(() => {
@@ -944,7 +973,7 @@ export default function App() {
     else delete root.dataset.skin
     const meta = document.querySelector('meta[name="theme-color"]')
     const previous = meta?.getAttribute('content') ?? null
-    if (tableLook) meta?.setAttribute('content', skin === 'night' ? '#0f1424' : '#261811')
+    if (tableLook) meta?.setAttribute('content', SKIN_COLORS[skin])
     return () => {
       root.classList.remove('table-mode')
       delete root.dataset.skin
@@ -977,22 +1006,23 @@ export default function App() {
 
   if (screen === 'join') {
     return (
-      <>
+      <AvatarsContext.Provider value={avatarMap}>
         {skipLink}
         <JoinScreen
           roomId={roomId}
           name={name}
+          avatar={avatar}
           connecting={status === 'connecting'}
           error={error}
           onName={setName}
+          onAvatar={changeAvatar}
           onJoin={join}
         />
-      </>
+      </AvatarsContext.Provider>
     )
   }
 
   if (screen === 'lobby' || screen === 'table') {
-    const wwReady = werewolfDeckReady(werewolf, players.length)
     const canSwitchGame =
       roundState === 'LOBBY' &&
       (llPhase === 'LOBBY' || llPhase === 'MATCH_OVER') &&
@@ -1012,20 +1042,19 @@ export default function App() {
         : 'At least 2 players must be connected to start.'
       onStart = () => sendHostAction(HOST_ACTIONS.START_LL_MATCH)
     } else {
-      canStart = wwReady
+      canStart = players.length >= WW_MIN_PLAYERS
       startHint =
         players.length < WW_MIN_PLAYERS
           ? `At least ${WW_MIN_PLAYERS} players must be connected to start.`
-          : wwReady
-            ? players.length > WW_MAX_PLAYERS
-              ? `The first ${WW_MAX_PLAYERS} players play. The rest watch.`
-              : ''
-            : `Choose the cards first: one for each player and ${WW_MAX_CENTER} for the center.`
-      onStart = () => sendHostAction(HOST_ACTIONS.START_WW_MATCH)
+          : players.length > WW_MAX_PLAYERS
+            ? `The first ${WW_MAX_PLAYERS} players play. The rest watch.`
+            : 'You choose the cards next.'
+      // The host confirms the cards before every match.
+      onStart = () => setDrawer('deck')
     }
     const title = gameName(game)
     return (
-      <>
+      <AvatarsContext.Provider value={avatarMap}>
         {skipLink}
         <TableShell
           skin={skin}
@@ -1052,7 +1081,6 @@ export default function App() {
               shareLabel={shareLabel}
               onSelectGame={askSelectGame}
               onStart={onStart}
-              onSetup={game === 'WEREWOLF' ? () => setDrawer('players') : undefined}
               onShare={shareRoom}
               onCopyLink={() => copyText(loadRoomLink(roomId))}
               onHowToPlay={() => openInfo('how')}
@@ -1101,11 +1129,18 @@ export default function App() {
               onVote={(targetSeatId) =>
                 sendWerewolfAction({ v: PROTOCOL_VERSION, type: 'WW_VOTE', wwVote: { targetSeatId } })
               }
+              onContinue={(forSeatIds) =>
+                sendWerewolfAction({
+                  v: PROTOCOL_VERSION,
+                  type: 'WW_CONTINUE',
+                  wwAction: { targets: forSeatIds ?? [] },
+                })
+              }
             />
           ) : null}
         </TableShell>
         {overlays}
-      </>
+      </AvatarsContext.Provider>
     )
   }
 }

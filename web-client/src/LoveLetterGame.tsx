@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { LlCardInfo, LlLastPlayView, LoveLetterView, PlayerView } from './protocol'
 import { CARD_TAGS, CardBack, CardFace } from './LoveLetterCards'
-import { Avatar, Pips, ResultSheet, Sheet, TimerRing } from './TableShell'
+import { Avatar, Pips, ResultSheet, Sheet, TimerRing, Opps } from './TableShell'
 import WhatNow from './WhatNow'
 
 // The server's Love Letter turn is 60 seconds (RoomHub.DEFAULT_TURN_MILLIS).
@@ -257,7 +257,7 @@ export default function LoveLetterGame({
 
   return (
     <div className="tb-game">
-      <section className="tb-opps" aria-label="Other players">
+      <Opps count={others.length}>
         {others.map((id) => {
           const isTurn = isPlaying && view.turnSeatId === id
           const isOut = view.eliminatedSeatIds.includes(id)
@@ -293,7 +293,7 @@ export default function LoveLetterGame({
             </button>
           )
         })}
-      </section>
+      </Opps>
 
       <section className="tb-mat" aria-label="Table">
         <button
@@ -327,7 +327,7 @@ export default function LoveLetterGame({
           </>
         ) : (
           <>
-            <div className="tb-slot">Cards played this round land here</div>
+            <div className="tb-slot">Played cards land here</div>
             <p className="tb-result-line" />
           </>
         )}
@@ -535,7 +535,11 @@ function describeLastPlay(
       const revealed = play.revealed ?? []
       const mine = revealed.find((card) => card.seatId === play.actorSeatId)?.cardValue
       const theirs = revealed.find((card) => card.seatId === play.targetSeatId)?.cardValue
-      const cards = ` ${actor}: ${cardName(mine)}, ${target}: ${cardName(theirs)}.`
+      // Only the two players involved receive the cards; everyone else sees the outcome.
+      const cards =
+        mine !== undefined && theirs !== undefined
+          ? ` ${actor}: ${cardName(mine)}, ${target}: ${cardName(theirs)}.`
+          : ''
       if (play.eliminatedSeatId) {
         return `${actor} played Baron on ${target}.${cards} ${nameOf(play.eliminatedSeatId)} is out.`
       }

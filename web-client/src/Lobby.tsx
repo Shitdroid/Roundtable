@@ -35,7 +35,6 @@ interface Props {
   shareLabel: string
   onSelectGame: (game: GameId) => void
   onStart: () => void
-  onSetup?: () => void
   onShare: () => void
   onCopyLink: () => Promise<boolean>
   onHowToPlay: () => void
@@ -56,7 +55,6 @@ export default function Lobby({
   shareLabel,
   onSelectGame,
   onStart,
-  onSetup,
   onShare,
   onCopyLink,
   onHowToPlay,
@@ -156,11 +154,6 @@ export default function Lobby({
               {startLabel}
             </button>
             {startHint ? <p className="tb-hint">{startHint}</p> : null}
-            {onSetup ? (
-              <button type="button" className="tb-link" onClick={onSetup}>
-                Choose the cards
-              </button>
-            ) : null}
           </>
         ) : (
           <>

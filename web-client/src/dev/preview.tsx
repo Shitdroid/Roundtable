@@ -20,7 +20,8 @@ import JoinScreen from '../JoinScreen'
 import Lobby from '../Lobby'
 import WerewolfGame from '../WerewolfGame'
 import SecretNumberGame from '../SecretNumberGame'
-import { InfoDrawer, ScoresDrawer } from '../Drawers'
+import { AvatarsContext } from '../TableShell'
+import { DeckDrawer, InfoDrawer, PlayersDrawer, ScoresDrawer, SettingsDrawer } from '../Drawers'
 import type { GameId, LlCardInfo, LoveLetterView, PlayerView, WerewolfView, WwRoleInfo } from '../protocol'
 import '../styles.css'
 import '../table.css'
@@ -39,9 +40,12 @@ const catalog: LlCardInfo[] = [
   { value: 8, name: 'Princess', text: 'If you discard me, you are out.', needsTarget: false, needsOpponent: false, needsGuess: false, forcedByHold: [] },
 ]
 
-const players: PlayerView[] = ['a:Maya', 'b:Theo', 'c:Priya', 'd:Sam'].map((entry) => {
-  const [seatId, name] = entry.split(':')
-  return { seatId, name } as PlayerView
+const bigN = Number(/n(\d+)/.exec(window.location.hash)?.[1] ?? 0)
+const allNames0 = ['Maya', 'Theo', 'Priya', 'Sam', 'Noor', 'Jonas', 'Lea', 'Omar', 'Wren', 'Bartholomew', 'Ines', 'Kofi', 'Yuki', 'Ravi', 'Elodie', 'Zane', 'Mila', 'Hugo', 'Tara', 'Finn']
+const allNames = allNames0.concat(Array.from({ length: 60 }, (_, i) => `Player ${i + 21}`))
+const allIds = 'abcdefghijklmnopqrst'.split('').concat(Array.from({ length: 60 }, (_, i) => `p${i + 20}`))
+const players: PlayerView[] = (bigN ? allIds.slice(0, bigN) : ['a', 'b', 'c', 'd']).map((seatId) => {
+  return { seatId, name: allNames[allIds.indexOf(seatId)] } as PlayerView
 })
 
 const over = has('round') || has('match')
@@ -88,8 +92,8 @@ const roles: WwRoleInfo[] = [
 ].map(([id, name, side, text], index) => ({ id, name, text, side, nightOrder: index, actsAtNight: index < 6, maxCount: 2 }) as WwRoleInfo)
 
 const manyPlayers = has('many')
-const wwSeats = manyPlayers ? ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'] : ['a', 'b', 'c', 'd']
-const wwNames: Record<string, string> = { a: 'Maya', b: 'Theo', c: 'Priya', d: 'Sam', e: 'Noor', f: 'Jonas', g: 'Lea', h: 'Omar', i: 'Wren' }
+const wwSeats = bigN ? allIds.slice(0, bigN) : manyPlayers ? ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'] : ['a', 'b', 'c', 'd']
+const wwNames: Record<string, string> = Object.fromEntries(allIds.map((id, i) => [id, allNames[i]]))
 const wwPhase = has('reveal') ? 'REVEALED' : has('vote') ? 'VOTE' : has('day') ? 'DISCUSSION' : 'NIGHT'
 const ww: WerewolfView = {
   phase: wwPhase,
@@ -101,7 +105,25 @@ const ww: WerewolfView = {
   centerCount: 3,
   nightStep: 'SEER',
   role: 'SEER',
-  notes: has('day') || has('vote') ? [{ kind: 'SAW_ROLE', seatId: 'b', role: 'WEREWOLF' }] : [],
+  notes: has('day') || has('vote') ? [{ kind: 'SAW_ROLE', seatId: 'b', role: 'WEREWOLF' }, { kind: 'SWAPPED_TWO', seatId: 'c', otherSeatId: 'd' }] : [],
+  review: has('wwreview') ? [{ kind: 'SAW_ROLE', seatId: 'b', role: 'WEREWOLF' }] : [],
+  waitingOn: has('wwwait') ? ['b'] : [],
+  timeline: has('reveal')
+    ? (() => {
+        const lay = (r: string[]) => wwSeats.map((id, i) => ({ seatId: id, role: (r[i] ?? 'VILLAGER') as WwRoleInfo['id'] }))
+        const c0 = ['VILLAGER', 'WEREWOLF', 'TROUBLEMAKER'] as WwRoleInfo['id'][]
+        const L0 = ['SEER', 'WEREWOLF', 'TROUBLEMAKER', 'ROBBER']
+        const L1 = ['SEER', 'ROBBER', 'TROUBLEMAKER', 'WEREWOLF']
+        const L3 = ['TROUBLEMAKER', 'ROBBER', 'SEER', 'WEREWOLF']
+        return [
+          { kind: 'DEALT', targets: [], seen: [], cards: lay(L0), center: c0 },
+          { kind: 'WEREWOLVES', role: 'WEREWOLF', targets: [{ id: 'b', label: '' }], seen: [], cards: lay(L0), center: c0 },
+          { kind: 'LOOKED', seatId: 'a', role: 'SEER', targets: [{ id: 'b', label: '' }], seen: ['WEREWOLF'], cards: lay(L0), center: c0 },
+          { kind: 'ROBBED', seatId: 'd', role: 'ROBBER', targets: [{ id: 'b', label: '' }], seen: ['WEREWOLF'], cards: lay(L1), center: c0 },
+          { kind: 'SWAPPED_TWO', seatId: 'c', role: 'TROUBLEMAKER', targets: [{ id: 'a', label: '' }, { id: 'c', label: '' }], seen: [], cards: lay(L3), center: c0 },
+        ] as WerewolfView['timeline']
+      })()
+    : [],
   pendingAction: has('nightact')
     ? {
         allowSkip: false,
@@ -115,7 +137,7 @@ const ww: WerewolfView = {
   votedSeatIds: has('vote') ? ['b', 'c'] : [],
   myVoteTargetId: has('vote') ? 'b' : null,
   votes: has('reveal') ? wwSeats.map((id) => ({ voterSeatId: id, targetSeatId: id === 'b' ? 'c' : 'b' })) : [],
-  finalRoles: has('reveal') ? wwSeats.map((id, index) => ({ seatId: id, role: ['SEER', 'WEREWOLF', 'VILLAGER', 'ROBBER', 'DRUNK', 'TANNER', 'VILLAGER', 'INSOMNIAC', 'VILLAGER'][index] as WwRoleInfo['id'] })) : [],
+  finalRoles: has('reveal') ? wwSeats.map((id, index) => ({ seatId: id, role: (['SEER', 'WEREWOLF', 'VILLAGER', 'ROBBER', 'DRUNK', 'TANNER', 'VILLAGER', 'INSOMNIAC', 'VILLAGER'][index] ?? 'VILLAGER') as WwRoleInfo['id'] })) : [],
   finalCenterRoles: has('reveal') ? ['VILLAGER', 'WEREWOLF', 'TROUBLEMAKER'] : [],
   winningSide: has('reveal') ? 'VILLAGE' : null,
   winnerSeatIds: has('reveal') ? ['a', 'c'] : [],
@@ -132,14 +154,15 @@ const gamesList = [
   { id: 'WEREWOLF' as const, name: 'Werewolf' },
 ]
 const isWw = gameId === 'WEREWOLF'
-document.documentElement.dataset.skin = isWw ? 'night' : 'walnut'
+const skinName = isWw ? 'night' : isSn ? 'plum' : 'walnut'
+document.documentElement.dataset.skin = skinName
 
 function Preview() {
   if (has('join')) {
-    return <JoinScreen roomId="4F2K" name="" connecting={false} error={has('error') ? 'That room is full.' : null} onName={() => {}} onJoin={() => {}} />
+    return <JoinScreen roomId="4F2K" name="" avatar="c3-rocket" onAvatar={() => {}} connecting={false} error={has('error') ? 'That room is full.' : null} onName={() => {}} onJoin={() => {}} />
   }
   const shell = (children: React.ReactNode) => (
-    <TableShell skin={isWw ? 'night' : 'walnut'} title={isWw ? 'Werewolf' : isSn ? 'Secret Number' : 'Love Letter'} roomId="4F2K" youAreHost={!has('guest')} onOpen={() => {}} onOpenInfo={() => {}} onLeave={() => {}}>
+    <TableShell skin={skinName} title={isWw ? 'Werewolf' : isSn ? 'Secret Number' : 'Love Letter'} roomId="4F2K" youAreHost={!has('guest')} onOpen={() => {}} onOpenInfo={() => {}} onLeave={() => {}}>
       {children}
     </TableShell>
   )
@@ -159,40 +182,67 @@ function Preview() {
         shareLabel=""
         onSelectGame={() => {}}
         onStart={() => {}}
-        onSetup={isWw ? () => {} : undefined}
         onShare={() => {}}
         onCopyLink={async () => true}
         onHowToPlay={() => {}}
       />,
     )
   }
-  if (has('rules') || has('how') || has('scores')) {
+  if (has('rules') || has('how') || has('scores') || has('hostsheet') || has('settings') || has('deck')) {
     const games = gamesList.map((g) => ({ ...g, minPlayers: 1, maxPlayers: 10 })) as never
-    return shell(
-      has('scores') ? (
-        <ScoresDrawer
-          games={games}
-          scoreboard={{ entries: [
-            { playerId: 'p1', name: 'Maya', wins: { LOVE_LETTER: 3, SECRET_NUMBER: 1 } },
-            { playerId: 'p2', name: 'Theo', wins: { LOVE_LETTER: 2 } },
-            { playerId: 'p3', name: 'Priya', wins: { LOVE_LETTER: 2, SECRET_NUMBER: 2 } },
-          ] } as never}
-          currentGame="LOVE_LETTER"
-          players={players}
-          canReset
-          onResetScores={() => {}}
-          onClose={() => {}}
-        />
-      ) : (
-        <InfoDrawer
-          game={gameId}
-          roleCatalog={ww.roleCatalog}
-          cardCatalog={catalog}
-          tab={has('how') ? 'how' : 'rules'}
-          onTabChange={() => {}}
-          onClose={() => {}}
-        />
-      ),
+    const noop = () => {}
+    const sheet = has('scores') ? (
+      <ScoresDrawer
+        games={games}
+        scoreboard={{ entries: [
+          { playerId: 'p1', name: 'Maya', wins: { LOVE_LETTER: 3, SECRET_NUMBER: 1 } },
+          { playerId: 'p2', name: 'Theo', wins: { LOVE_LETTER: 2 } },
+          { playerId: 'p3', name: 'Priya', wins: { LOVE_LETTER: 2, SECRET_NUMBER: 2 } },
+        ] } as never}
+        currentGame="LOVE_LETTER"
+        players={players}
+        canReset
+        onResetScores={noop}
+        onClose={noop}
+      />
+    ) : has('hostsheet') ? (
+      <PlayersDrawer
+        players={players}
+        seatId="a"
+        myName="Maya"
+        canAct
+        youAreHost
+        kickDisabled={false}
+        kickDisabledReason=""
+        shareLabel="Share link"
+        avatar="c1-tree"
+        onAvatar={noop}
+        onShare={noop}
+        onRename={noop}
+        onKick={noop}
+        onLeave={noop}
+        onClose={noop}
+      />
+    ) : has('deck') ? (
+      <DeckDrawer ww={ww} playerCount={players.length} onSetDeck={noop} onResetDeck={noop} onStart={noop} onClose={noop} />
+    ) : has('settings') ? (
+      <SettingsDrawer alertsEnabled reduceMotion={false} onToggleAlerts={noop} onToggleReduceMotion={noop} onClose={noop} />
+    ) : (
+      <InfoDrawer
+        game={gameId}
+        roleCatalog={ww.roleCatalog}
+        cardCatalog={catalog}
+        tab={has('how') ? 'how' : 'rules'}
+        onTabChange={noop}
+        onClose={noop}
+      />
+    )
+    // Drawers render beside the table, as in the real app, not inside it.
+    return (
+      <>
+        {shell(<div />)}
+        {sheet}
+      </>
     )
   }
   if (isSn) {
@@ -226,6 +276,7 @@ function Preview() {
         onNewMatch={() => {}}
         onAction={(targets) => console.log('action', targets)}
         onVote={(target) => console.log('vote', target)}
+        onContinue={(seats) => console.log('continue', seats)}
       />,
     )
   }
@@ -247,7 +298,9 @@ const root = createRoot(document.getElementById('root')!)
 flushSync(() =>
   root.render(
     <StrictMode>
-      <Preview />
+      <AvatarsContext.Provider value={{ a: 'c1-tree', b: 'c2-star', c: 'c4-rocket' }}>
+        <Preview />
+      </AvatarsContext.Provider>
     </StrictMode>,
   ),
 )

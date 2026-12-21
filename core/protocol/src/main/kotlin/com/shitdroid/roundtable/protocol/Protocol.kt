@@ -3,7 +3,7 @@ package com.shitdroid.roundtable.protocol
 import kotlinx.serialization.Serializable
 
 /** Wire protocol version. Bump on breaking changes. */
-const val PROTOCOL_VERSION = 4
+const val PROTOCOL_VERSION = 6
 
 const val MAX_SEATS = 20
 const val DEFAULT_PORT = 8080
@@ -62,6 +62,22 @@ object WwNoteKind {
     const val TEAMMATE = "TEAMMATE"
     const val SAW_ROLE = "SAW_ROLE"
     const val YOUR_CARD = "YOUR_CARD"
+    const val LONE_WEREWOLF = "LONE_WEREWOLF"
+    const val ROBBED = "ROBBED"
+    const val SWAPPED_TWO = "SWAPPED_TWO"
+    const val SWAPPED_CENTER = "SWAPPED_CENTER"
+}
+
+/** Kinds of entries in the night timeline shown after the reveal. */
+object WwEventKind {
+    const val DEALT = "DEALT"
+    const val WEREWOLVES = "WEREWOLVES"
+    const val LOOKED = "LOOKED"
+    const val ROBBED = "ROBBED"
+    const val SWAPPED_TWO = "SWAPPED_TWO"
+    const val SWAPPED_CENTER = "SWAPPED_CENTER"
+    const val INSOMNIAC = "INSOMNIAC"
+    const val SKIPPED = "SKIPPED"
 }
 
 object WwPhase {
@@ -89,15 +105,17 @@ object MessageType {
     const val KICK = "KICK"
     const val HOST_ACTION = "HOST_ACTION"
     const val RENAME = "RENAME"
+    const val SET_AVATAR = "SET_AVATAR"
     const val WW_ACTION = "WW_ACTION"
     const val WW_VOTE = "WW_VOTE"
+    const val WW_CONTINUE = "WW_CONTINUE"
 
     // Server -> client
     const val JOINED = "JOINED"
     const val VIEW = "VIEW"
     const val ERROR = "ERROR"
 
-    val clientToServer: Set<String> = setOf(JOIN, LEAVE, HEARTBEAT, GUESS, LL_PLAY, KICK, HOST_ACTION, RENAME, WW_ACTION, WW_VOTE)
+    val clientToServer: Set<String> = setOf(JOIN, LEAVE, HEARTBEAT, GUESS, LL_PLAY, KICK, HOST_ACTION, RENAME, SET_AVATAR, WW_ACTION, WW_VOTE, WW_CONTINUE)
     val serverToClient: Set<String> = setOf(JOINED, VIEW, ERROR)
 }
 
@@ -133,6 +151,7 @@ data class ClientMessage(
     val kick: KickPayload? = null,
     val hostAction: HostActionPayload? = null,
     val rename: RenamePayload? = null,
+    val avatar: AvatarPayload? = null,
     val wwAction: WwActionPayload? = null,
     val wwVote: WwVotePayload? = null,
 )
@@ -160,6 +179,12 @@ data class RenamePayload(
     val name: String,
 )
 
+/** A player's avatar: a short id such as "c3-tree" (palette color 3, tree emblem). The server only checks its shape. */
+@Serializable
+data class AvatarPayload(
+    val avatar: String,
+)
+
 @Serializable
 data class WwActionPayload(
     val targets: List<String> = emptyList(),
@@ -177,6 +202,7 @@ data class JoinPayload(
     val token: String? = null,
     val hostKey: String? = null,
     val playerId: String? = null,
+    val avatar: String? = null,
 )
 
 @Serializable
@@ -204,6 +230,7 @@ data class JoinedPayload(
 data class PlayerView(
     val seatId: String,
     val name: String,
+    val avatar: String? = null,
 )
 
 @Serializable
@@ -279,6 +306,19 @@ data class WwNoteView(
     val seatId: String? = null,
     val label: String? = null,
     val role: String? = null,
+    val otherSeatId: String? = null,
+)
+
+@Serializable
+data class WwTimelineEvent(
+    val kind: String,
+    val seatId: String? = null,
+    val role: String? = null,
+    val targets: List<WwTarget> = emptyList(),
+    val seen: List<String> = emptyList(),
+    /** Every player's card after this step, then the center cards. */
+    val cards: List<WwRoleCard> = emptyList(),
+    val center: List<String> = emptyList(),
 )
 
 @Serializable
@@ -293,6 +333,9 @@ data class WerewolfView(
     val nightStep: String? = null,
     val role: String? = null,
     val notes: List<WwNoteView> = emptyList(),
+    val review: List<WwNoteView> = emptyList(),
+    val waitingOn: List<String> = emptyList(),
+    val timeline: List<WwTimelineEvent> = emptyList(),
     val pendingAction: WwActionView? = null,
     val votedSeatIds: List<String> = emptyList(),
     val myVoteTargetId: String? = null,

@@ -1,17 +1,20 @@
 import BrandMark from './BrandMark'
 import { RoomCode } from './Lobby'
+import { AvatarPicker } from './TableShell'
 
 interface Props {
   roomId: string
   name: string
+  avatar: string
   connecting: boolean
   error: string | null
   onName: (name: string) => void
+  onAvatar: (avatar: string) => void
   onJoin: () => void
 }
 
 /** The first screen a guest sees: the room code and a name. */
-export default function JoinScreen({ roomId, name, connecting, error, onName, onJoin }: Props) {
+export default function JoinScreen({ roomId, name, avatar, connecting, error, onName, onAvatar, onJoin }: Props) {
   return (
     <main className="table-app walnut tb-join" id="main-content">
       <div className="tb-join-inner">
@@ -26,6 +29,8 @@ export default function JoinScreen({ roomId, name, connecting, error, onName, on
             onJoin()
           }}
         >
+          <span className="tb-field-label">Your avatar</span>
+          <AvatarPicker value={avatar} onChange={onAvatar} />
           <label htmlFor="tb-name">Your name</label>
           <input
             id="tb-name"

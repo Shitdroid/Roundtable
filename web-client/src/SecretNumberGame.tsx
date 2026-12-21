@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { GuessView, PlayerView } from './protocol'
 import { Icon } from './Icons'
-import { Avatar, ResultSheet } from './TableShell'
+import { Avatar, Opps, ResultSheet } from './TableShell'
 
 interface Props {
   roundState: string
@@ -76,7 +76,7 @@ export default function SecretNumberGame({
 
   return (
     <div className="tb-game">
-      <section className={`tb-opps${others.length > 5 ? ' dense' : ''}`} aria-label="Other players">
+      <Opps count={others.length}>
         {others.map((p) => {
           const done = guessedSeatIds.includes(p.seatId)
           return (
@@ -93,7 +93,7 @@ export default function SecretNumberGame({
             </div>
           )
         })}
-      </section>
+      </Opps>
 
       <section className="tb-mat tb-sn" aria-label="Table">
         {canGuess ? (

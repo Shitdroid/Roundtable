@@ -1,9 +1,78 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useEscape, useFocusTrap } from './dialogHooks'
 import type { DrawerKind, InfoTabKind } from './Drawers'
 import { Icon } from './Icons'
+import { AVATAR_COLORS, AVATAR_EMBLEMS, avatarId, parseAvatar, type AvatarChoice } from './avatars'
 
-const AVATAR_COLORS = ['#b5533c', '#3f7f7a', '#7a5a9a', '#c28a2e', '#3f5e8c', '#6f8f4e', '#c4687a', '#8a6a4a']
+/**
+ * Layout tier for the strip of other players, so any player count fits:
+ * up to 5 sit in one row, up to 10 wrap into rows, and more scroll sideways in one row.
+ */
+function oppsClass(count: number): string {
+  return `tb-opps${count > 10 ? ' strip' : count > 5 ? ' dense' : ''}`
+}
+
+/**
+ * The row of other players. When it scrolls sideways it also works with a mouse:
+ * the wheel moves it, and so does dragging, and a thin scrollbar shows on desktops.
+ */
+export function Opps({ count, children }: { count: number; children: ReactNode }) {
+  const ref = useRef<HTMLElement | null>(null)
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const onWheel = (event: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return
+      el.scrollLeft += event.deltaY
+      event.preventDefault()
+    }
+    let startX = 0
+    let startLeft = 0
+    let dragging = false
+    let moved = false
+    const onDown = (event: PointerEvent) => {
+      if (event.pointerType !== 'mouse' || el.scrollWidth <= el.clientWidth) return
+      dragging = true
+      moved = false
+      startX = event.clientX
+      startLeft = el.scrollLeft
+    }
+    const onMove = (event: PointerEvent) => {
+      if (!dragging) return
+      const dx = event.clientX - startX
+      if (Math.abs(dx) > 5) moved = true
+      if (moved) el.scrollLeft = startLeft - dx
+    }
+    const onUp = () => {
+      dragging = false
+    }
+    // A drag must not count as a tap on a player.
+    const onClick = (event: MouseEvent) => {
+      if (moved) {
+        event.stopPropagation()
+        event.preventDefault()
+        moved = false
+      }
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    el.addEventListener('pointerdown', onDown)
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    el.addEventListener('click', onClick, true)
+    return () => {
+      el.removeEventListener('wheel', onWheel)
+      el.removeEventListener('pointerdown', onDown)
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      el.removeEventListener('click', onClick, true)
+    }
+  }, [])
+  return (
+    <section ref={ref} className={oppsClass(count)} aria-label="Other players">
+      {children}
+    </section>
+  )
+}
 
 /** A stable warm color for a seat, so a player keeps the same avatar everywhere. */
 export function avatarColor(id: string): string {
@@ -12,11 +81,64 @@ export function avatarColor(id: string): string {
   return AVATAR_COLORS[hash % AVATAR_COLORS.length]
 }
 
+/** What each seat chose as an avatar, by seat id. Seats that chose nothing get their initial. */
+export const AvatarsContext = createContext<Record<string, string | null | undefined>>({})
+
 export function Avatar({ id, name, className = '' }: { id: string; name: string; className?: string }) {
+  const chosen = parseAvatar(useContext(AvatarsContext)[id])
   return (
-    <span className={`tb-avatar ${className}`.trim()} style={{ ['--c' as string]: avatarColor(id) }} aria-hidden="true">
-      {(name.trim()[0] ?? '?').toUpperCase()}
+    <span
+      className={`tb-avatar ${className}`.trim()}
+      style={{ ['--c' as string]: chosen ? AVATAR_COLORS[chosen.color] : avatarColor(id) }}
+      aria-hidden="true"
+    >
+      {chosen ? <Icon name={chosen.emblem} size={22} className="tb-avatar-emblem" /> : (name.trim()[0] ?? '?').toUpperCase()}
     </span>
+  )
+}
+
+/** Pick a color and an emblem. Used on the join screen and in the Players sheet. */
+export function AvatarPicker({ value, onChange }: { value: string; onChange: (id: string) => void }) {
+  const choice: AvatarChoice = parseAvatar(value) ?? { color: 0, emblem: AVATAR_EMBLEMS[0] }
+  return (
+    <div className="tb-picker">
+      <div className="tb-picker-top">
+      <div className="tb-picker-preview">
+        <span className="tb-avatar big" style={{ ['--c' as string]: AVATAR_COLORS[choice.color] }} aria-hidden="true">
+          <Icon name={choice.emblem} size={36} />
+        </span>
+      </div>
+      <div className="tb-picker-colors" role="radiogroup" aria-label="Avatar color">
+        {AVATAR_COLORS.map((color, index) => (
+          <button
+            key={color}
+            type="button"
+            role="radio"
+            aria-checked={index === choice.color}
+            aria-label={`Color ${index + 1}`}
+            className={index === choice.color ? 'tb-swatch on' : 'tb-swatch'}
+            style={{ ['--c' as string]: color }}
+            onClick={() => onChange(avatarId({ ...choice, color: index }))}
+          />
+        ))}
+      </div>
+      </div>
+      <div className="tb-picker-emblems" role="radiogroup" aria-label="Avatar emblem">
+        {AVATAR_EMBLEMS.map((emblem) => (
+          <button
+            key={emblem}
+            type="button"
+            role="radio"
+            aria-checked={emblem === choice.emblem}
+            aria-label={emblem}
+            className={emblem === choice.emblem ? 'tb-emblem on' : 'tb-emblem'}
+            onClick={() => onChange(avatarId({ ...choice, emblem }))}
+          >
+            <Icon name={emblem} size={24} />
+          </button>
+        ))}
+      </div>
+    </div>
   )
 }
 
@@ -120,13 +242,13 @@ export function ResultSheet({
   )
 }
 
-export type TableSkin = 'walnut' | 'night'
+export type TableSkin = 'walnut' | 'night' | 'plum'
 
 interface ShellProps {
   skin?: TableSkin
   title: string
   roomId: string
-  youAreHost: boolean
+  youAreHost?: boolean
   onOpen: (kind: Exclude<DrawerKind, null>) => void
   onOpenInfo: (tab: InfoTabKind) => void
   onLeave: () => void
@@ -136,7 +258,7 @@ interface ShellProps {
 }
 
 /** Full-screen table: a slim top bar and the game below it. */
-export default function TableShell({ skin = 'walnut', title, roomId, youAreHost, onOpen, onOpenInfo, onLeave, banner, children }: ShellProps) {
+export default function TableShell({ skin = 'walnut', title, roomId, onOpen, onOpenInfo, onLeave, banner, children }: ShellProps) {
   const [menuOpen, setMenuOpen] = useState(false)
 
   function pick(kind: Exclude<DrawerKind, null>) {
@@ -171,9 +293,9 @@ export default function TableShell({ skin = 'walnut', title, roomId, youAreHost,
           <div className="tb-menu">
             <button type="button" className="tb-menu-item" onClick={() => pick('players')}>
               <i aria-hidden="true">
-                <Icon name="group" size={20} />
+                <Icon name="person" size={20} />
               </i>
-              {youAreHost ? 'Players and host controls' : 'Players'}
+              Profile
             </button>
             <button type="button" className="tb-menu-item" onClick={() => pick('scores')}>
               <i aria-hidden="true">
@@ -193,11 +315,11 @@ export default function TableShell({ skin = 'walnut', title, roomId, youAreHost,
               </i>
               Rules
             </button>
-            <button type="button" className="tb-menu-item" onClick={() => pick('theme')}>
+            <button type="button" className="tb-menu-item" onClick={() => pick('settings')}>
               <i aria-hidden="true">
-                <Icon name="palette" size={20} />
+                <Icon name="settings" size={20} />
               </i>
-              Theme
+              Settings
             </button>
             <button
               type="button"

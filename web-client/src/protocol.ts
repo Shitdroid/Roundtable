@@ -1,4 +1,4 @@
-export const PROTOCOL_VERSION = 4
+export const PROTOCOL_VERSION = 6
 export const MAX_SEATS = 20
 export const LL_MAX_PLAYERS = 4
 export const WW_MIN_PLAYERS = 3
@@ -43,7 +43,24 @@ export type WwActionKindId =
   | 'SWAP_SELF_OTHER'
   | 'SWAP_TWO_OTHERS'
   | 'SWAP_CENTER'
-export type WwNoteKindId = 'TEAMMATE' | 'SAW_ROLE' | 'YOUR_CARD'
+export type WwNoteKindId =
+  | 'TEAMMATE'
+  | 'SAW_ROLE'
+  | 'YOUR_CARD'
+  | 'LONE_WEREWOLF'
+  | 'ROBBED'
+  | 'SWAPPED_TWO'
+  | 'SWAPPED_CENTER'
+
+export type WwEventKindId =
+  | 'DEALT'
+  | 'WEREWOLVES'
+  | 'LOOKED'
+  | 'ROBBED'
+  | 'SWAPPED_TWO'
+  | 'SWAPPED_CENTER'
+  | 'INSOMNIAC'
+  | 'SKIPPED'
 
 export type ClientMessageType =
   | 'JOIN'
@@ -54,8 +71,10 @@ export type ClientMessageType =
   | 'KICK'
   | 'HOST_ACTION'
   | 'RENAME'
+  | 'SET_AVATAR'
   | 'WW_ACTION'
   | 'WW_VOTE'
+  | 'WW_CONTINUE'
 export type ServerMessageType = 'JOINED' | 'VIEW' | 'ERROR'
 
 export interface GameInfo {
@@ -73,6 +92,7 @@ export interface ClientMessage {
   playCard?: LlPlayPayload
   hostAction?: HostActionPayload
   rename?: RenamePayload
+  avatar?: AvatarPayload
   wwAction?: WwActionPayload
   wwVote?: WwVotePayload
 }
@@ -83,6 +103,7 @@ export interface JoinPayload {
   token?: string
   hostKey?: string
   playerId?: string
+  avatar?: string
 }
 
 export interface KickPayload {
@@ -114,6 +135,11 @@ export interface RenamePayload {
   name: string
 }
 
+/** An avatar id such as "c3-tree": palette color 3, tree emblem. */
+export interface AvatarPayload {
+  avatar: string
+}
+
 export interface WwActionPayload {
   targets: string[]
 }
@@ -125,6 +151,7 @@ export interface WwVotePayload {
 export interface PlayerView {
   seatId: string
   name: string
+  avatar?: string | null
 }
 
 export interface GuessView {
@@ -185,6 +212,17 @@ export interface WwNoteView {
   seatId?: string | null
   label?: string | null
   role?: WwRoleId | null
+  otherSeatId?: string | null
+}
+
+export interface WwTimelineEvent {
+  kind: WwEventKindId
+  seatId?: string | null
+  role?: WwRoleId | null
+  targets: WwTarget[]
+  seen: WwRoleId[]
+  cards: WwRoleCard[]
+  center: WwRoleId[]
 }
 
 export interface WwVoteView {
@@ -203,6 +241,9 @@ export interface WerewolfView {
   nightStep?: WwRoleId | null
   role?: WwRoleId | null
   notes: WwNoteView[]
+  review: WwNoteView[]
+  waitingOn: string[]
+  timeline: WwTimelineEvent[]
   pendingAction?: WwActionView | null
   votedSeatIds: string[]
   myVoteTargetId?: string | null
