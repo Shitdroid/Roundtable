@@ -543,6 +543,14 @@ class LoveLetterMatch(
         return true
     }
 
+    /** Baron compares hands in secret: only the two players involved see the cards. */
+    private fun LlLastPlayView.visibleTo(viewerSeatId: String?): LlLastPlayView =
+        if (revealed.isEmpty() || viewerSeatId == actorSeatId || viewerSeatId == targetSeatId) {
+            this
+        } else {
+            copy(revealed = emptyList())
+        }
+
     fun viewFor(viewerSeatId: String?): LoveLetterView {
         val inRound = viewerSeatId != null && viewerSeatId in activeOrder
         val hand = if (inRound && viewerSeatId !in eliminatedSeats) {
@@ -568,7 +576,7 @@ class LoveLetterMatch(
             deckCount = deck.size,
             setAsideCards = setAside.toList(),
             discardPile = discardPile.toList(),
-            lastPlay = lastPlay,
+            lastPlay = lastPlay?.visibleTo(viewerSeatId),
             hand = hand,
             peeks = peeks,
             roundWinnerSeatIds = roundWinnerSeatIds,

@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
-import { WW_VOTE_SKIP, type PlayerView, type WerewolfView, type WwRoleInfo } from './protocol'
-import ResultOverlay from './ResultOverlay'
-import WhatNow from './WhatNow'
+import { WW_VOTE_SKIP, type PlayerView, type WerewolfView, type WwNoteView, type WwRoleInfo, type WwTimelineEvent } from './protocol'
+import { Icon } from './Icons'
+import { Avatar, ResultSheet, Opps, Sheet } from './TableShell'
+import NightReplay from './NightReplay'
+import { RoleFace } from './WerewolfCards'
 
 interface Props {
   view: WerewolfView
@@ -9,8 +11,11 @@ interface Props {
   players: PlayerView[]
   onAction: (targets: string[]) => void
   onVote: (targetSeatId: string | null) => void
+  /** Done reading a night result. The host may pass seats to move on for. */
+  onContinue: (forSeatIds?: string[]) => void
   youAreHost?: boolean
-  onHowToPlay?: () => void
+  onStartVote?: () => void
+  onFinishVote?: () => void
   onNewMatch?: () => void
 }
 
@@ -24,18 +29,43 @@ export function wwRoleText(catalog: WwRoleInfo[], role: string | null | undefine
   return catalog.find((item) => item.id === role)?.text ?? ''
 }
 
+const MoonScene = (
+  <svg className="tb-scene-icon" viewBox="0 0 64 64" aria-hidden="true">
+    <path d="M44 8 A24 24 0 1 0 56 44 A19 19 0 0 1 44 8 Z" fill="#f2e4b1" />
+    <circle cx="50" cy="14" r="1.8" fill="#f2e4b1" />
+    <circle cx="56" cy="26" r="1.2" fill="#f2e4b1" />
+    <circle cx="36" cy="10" r="1.2" fill="#f2e4b1" />
+  </svg>
+)
+
+const SunScene = (
+  <svg className="tb-scene-icon" viewBox="0 0 64 64" aria-hidden="true" fill="none" stroke="#f2c866" strokeWidth="3.5" strokeLinecap="round">
+    <circle cx="32" cy="32" r="11" fill="#f2c866" />
+    <path d="M32 8 V14 M32 50 V56 M8 32 H14 M50 32 H56 M15 15 L19 19 M45 45 L49 49 M49 15 L45 19 M19 45 L15 49" />
+  </svg>
+)
+
+const CheckIcon = (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M5 12.5 L10 17.5 L19 7" />
+  </svg>
+)
+
 export default function WerewolfGame({
   view,
   seatId,
   players,
   onAction,
   onVote,
+  onContinue,
   youAreHost = false,
-  onHowToPlay,
+  onStartVote,
+  onFinishVote,
   onNewMatch,
 }: Props) {
   const [picked, setPicked] = useState<string[]>([])
   const [modeKind, setModeKind] = useState<string | null>(null)
+  const [secretsOpen, setSecretsOpen] = useState(false)
   const action = view.pendingAction ?? null
   const modes = action?.modes ?? []
   const activeMode = modes.find((mode) => mode.kind === modeKind) ?? modes[0] ?? null
@@ -55,11 +85,13 @@ export default function WerewolfGame({
     if (!id) return 'Player'
     return view.seatNames?.[id] ?? players.find((player) => player.seatId === id)?.name ?? 'Player'
   }
+  const sideOf = (role: string): string => catalog.find((item) => item.id === role)?.side ?? 'VILLAGE'
+  // Players have no label from the server, so fall back to their name. Center cards carry a label.
   const targetName = (id: string): string => {
     const fromMode = activeMode?.targets.find((target) => target.id === id)?.label
-    if (fromMode) return fromMode
-    return nameOf(id)
+    return fromMode || nameOf(id)
   }
+  const isCenter = (id: string) => id.startsWith('center:')
 
   const inMatch = !!seatId && view.activeSeatIds.includes(seatId)
   const others = view.activeSeatIds.filter((id) => id !== seatId)
@@ -67,17 +99,34 @@ export default function WerewolfGame({
   const votedCount = view.votedSeatIds.length
   const myVote = view.myVoteTargetId ?? null
   const skippedVote = myVote === WW_VOTE_SKIP
+  const voting = view.phase === 'VOTE' && inMatch
 
-  const teammates = view.notes
-    .filter((note) => note.kind === 'TEAMMATE' && note.seatId)
-    .map((note) => nameOf(note.seatId))
-  const factNotes = view.notes.filter((note) => note.kind !== 'TEAMMATE')
+  const review = view.review ?? []
+  const reviewing = inMatch && view.phase === 'NIGHT' && review.length > 0
+  const waitingOn = view.waitingOn ?? []
 
-  const deckSummary = catalog
-    .map((info) => ({ info, count: view.deckRoles.filter((id) => id === info.id).length }))
-    .filter((item) => item.count > 0)
-    .map((item) => `${item.count} ${item.info.name}`)
-    .join(', ')
+  function describeNote(note: WwNoteView): string {
+    const roleName = wwRoleName(catalog, note.role)
+    switch (note.kind) {
+      case 'LONE_WEREWOLF':
+        return 'You are the only Werewolf.'
+      case 'TEAMMATE':
+        return `${nameOf(note.seatId)} is also a Werewolf.`
+      case 'SAW_ROLE':
+        return `You looked at ${note.label ?? (note.seatId ? `${nameOf(note.seatId)}’s card` : 'a card')}: ${roleName}.`
+      case 'YOUR_CARD':
+        return `At the end of the night your card was ${roleName}.`
+      case 'ROBBED':
+        return `You swapped with ${nameOf(note.seatId)}. Your new card is ${roleName}.`
+      case 'SWAPPED_TWO':
+        return `You swapped the cards of ${nameOf(note.seatId)} and ${nameOf(note.otherSeatId)}. You did not look at them.`
+      case 'SWAPPED_CENTER':
+        return `You swapped with the ${(note.label ?? 'center card').toLowerCase()}. You did not look at it.`
+      default:
+        return ''
+    }
+  }
+  const noteLines = view.notes.map(describeNote).filter(Boolean)
 
   function pickTarget(id: string) {
     if (!activeMode) return
@@ -91,334 +140,378 @@ export default function WerewolfGame({
 
   const canSubmit = !!activeMode && picked.length === activeMode.choose
 
-  // What the player knows in the day and at the vote. The role card itself shows only in the night.
-  const privateNotes: string[] = [
-    ...(role === 'WEREWOLF'
-      ? [teammates.length > 0 ? `Other Werewolves: ${teammates.join(', ')}.` : 'You are the only Werewolf.']
-      : []),
-    ...factNotes
-      .map((note) =>
-        note.kind === 'SAW_ROLE'
-          ? `You looked at ${note.label ?? (note.seatId ? nameOf(note.seatId) : 'a card')}: ${wwRoleName(
-              catalog,
-              note.role,
-            )}.`
-          : note.kind === 'YOUR_CARD'
-            ? `Your card is now ${wwRoleName(catalog, note.role)}.`
-            : '',
-      )
-      .filter(Boolean),
-  ]
-
-  let whatPhase = 'Lobby'
-  let whatLine = 'Waiting for the host to start a match.'
-  if (view.phase === 'NIGHT') {
-    whatPhase = 'Night'
-    if (inMatch && action) whatLine = 'Your turn. Follow the prompt below.'
-    else if (inMatch) whatLine = 'Keep quiet. The night moves on by itself.'
-    else whatLine = 'Night is in progress. Stay quiet.'
+  // Status line under the table.
+  let statusMain = 'Waiting'
+  let statusSub = ''
+  if (!inMatch) {
+    statusMain = 'Watching this match'
+    statusSub = 'You can join when the host starts a new match.'
+  } else if (view.phase === 'NIGHT') {
+    statusMain = reviewing ? 'Your result' : action ? 'Your turn' : 'Night'
+    statusSub = reviewing
+      ? 'Take your time. The night waits until you tap Got it.'
+      : action
+        ? 'Follow the prompt on the table.'
+        : 'Keep quiet. The night moves on by itself.'
   } else if (view.phase === 'DISCUSSION') {
-    whatPhase = 'Day'
-    whatLine = inMatch
-      ? 'Talk with the table. The host starts the vote when everyone is ready.'
-      : 'The players are talking.'
+    statusMain = 'Day'
+    statusSub = youAreHost
+      ? 'Talk it over, then start the vote when everyone is ready.'
+      : 'Talk with the table. The host starts the vote.'
   } else if (view.phase === 'VOTE') {
-    whatPhase = 'Vote'
-    if (!inMatch) whatLine = 'The players are voting.'
-    else if (myVote) {
-      whatLine = skippedVote
-        ? 'You voted to skip. You can change it.'
-        : `You voted for ${nameOf(myVote)}. You can change it.`
-    } else {
-      whatLine = 'Choose a player to vote for, or vote to skip.'
-    }
+    statusMain = myVote
+      ? skippedVote
+        ? 'You voted to skip'
+        : `You voted for ${nameOf(myVote)}`
+      : 'Cast your vote'
+    statusSub = `${votedCount} of ${view.activeSeatIds.length} voted. You can change your vote until it is revealed.`
   } else if (view.phase === 'REVEALED') {
-    whatPhase = 'Reveal'
-    whatLine = 'Waiting for the host to start a new match.'
+    statusMain = 'Match revealed'
+    statusSub = 'Waiting for the host.'
   }
 
+  function describeEvent(event: WwTimelineEvent): string {
+    const who = nameOf(event.seatId)
+    const roleLabel = wwRoleName(catalog, event.role)
+    const aim = (id: string, label: string) => (id.startsWith('center:') ? `the ${label.toLowerCase()}` : `${nameOf(id)}’s card`)
+    const seen = event.seen.map((item) => wwRoleName(catalog, item))
+    switch (event.kind) {
+      case 'DEALT':
+        return 'The cards are dealt. Everyone starts with the card they saw.'
+      case 'WEREWOLVES': {
+        const names = event.targets.map((target) => nameOf(target.id))
+        return names.length === 1
+          ? `${names[0]} woke up as the only Werewolf.`
+          : `The Werewolves woke up and saw each other: ${names.join(', ')}.`
+      }
+      case 'LOOKED':
+        return `${who} (${roleLabel}) looked at ${event.targets
+          .map((target, index) => `${aim(target.id, target.label)}: ${seen[index] ?? '?'}`)
+          .join(', ')}.`
+      case 'ROBBED':
+        return `${who} (${roleLabel}) swapped cards with ${nameOf(event.targets[0]?.id)} and became ${seen[0] ?? '?'}.`
+      case 'SWAPPED_TWO':
+        return `${who} (${roleLabel}) swapped the cards of ${nameOf(event.targets[0]?.id)} and ${nameOf(event.targets[1]?.id)}.`
+      case 'SWAPPED_CENTER':
+        return `${who} (${roleLabel}) swapped with the ${(event.targets[0]?.label ?? 'center card').toLowerCase()}.`
+      case 'INSOMNIAC':
+        return `${who} (${roleLabel}) woke at the end of the night and saw ${seen[0] ?? '?'}.`
+      case 'SKIPPED':
+        return `${who} (${roleLabel}) chose to do nothing.`
+      default:
+        return ''
+    }
+  }
+
+  const showRole = inMatch && role != null && view.phase === 'NIGHT' && !reviewing
+  const nightPrompt = view.phase === 'NIGHT' && inMatch && action && activeMode
+  const winners = view.winnerSeatIds
+
   return (
-    <section className="game werewolf" aria-label="Werewolf">
-      <div className="game-head">
-        <h3>Werewolf</h3>
-        {onHowToPlay ? (
-          <button type="button" className="small-btn" onClick={onHowToPlay}>
-            How to play
-          </button>
-        ) : null}
-      </div>
-      <WhatNow phase={whatPhase} line={whatLine} />
+    <div className="tb-game">
+      <Opps count={others.length}>
+        {others.map((id) => {
+          const voted = view.phase === 'VOTE' && view.votedSeatIds.includes(id)
+          const targeted = voting && myVote === id
+          const cls = ['tb-opp', voting ? 'targetable' : '', targeted ? 'targeted' : ''].filter(Boolean).join(' ')
+          return (
+            <button
+              key={id}
+              type="button"
+              className={cls}
+              disabled={!voting}
+              aria-pressed={voting ? targeted : undefined}
+              aria-label={`${nameOf(id)}${voted ? ', has voted' : ''}${voting ? ', tap to vote' : ''}`}
+              onClick={() => onVote(id)}
+            >
+              <span className="tb-avatar-wrap">
+                <Avatar id={id} name={nameOf(id)} />
+                {voted ? <span className="tb-badge ok">{CheckIcon}</span> : null}
+              </span>
+              <span className="tb-opp-name">{nameOf(id)}</span>
+            </button>
+          )
+        })}
+      </Opps>
 
-      {view.phase === 'LOBBY' ? (
-        <div className="stack">
-          <p className="small">3 to 10 players take part. Extra guests watch.</p>
-          {deckSummary ? (
-            <p className="small">
-              Cards chosen by the host: {deckSummary}.
-              {view.centerCount > 0 ? ` ${view.centerCount} of these cards go in the center.` : ''}
-            </p>
-          ) : null}
-        </div>
-      ) : null}
-
-      {view.phase !== 'LOBBY' && !inMatch ? (
-        <p className="notice">You are watching this match.</p>
-      ) : null}
-
-      {inMatch && role && view.phase === 'NIGHT' ? (
-        <div className="role-card">
-          <p className="eyebrow">Your card</p>
-          <p className="role-name">{wwRoleName(catalog, role)}</p>
-          <p className="small">{wwRoleText(catalog, role)}</p>
-          {role === 'WEREWOLF' ? (
-            <p className="small">
-              {teammates.length > 0
-                ? `Other Werewolves: ${teammates.join(', ')}.`
-                : 'You are the only Werewolf.'}
-            </p>
-          ) : null}
-          {factNotes.map((note, index) => (
-            <p className="ok" key={`${note.kind}-${note.seatId ?? ''}-${index}`}>
-              {note.kind === 'SAW_ROLE'
-                ? `You looked at ${note.label ?? (note.seatId ? nameOf(note.seatId) : 'a card')}: ${wwRoleName(
-                    catalog,
-                    note.role,
-                  )}.`
-                : null}
-              {note.kind === 'YOUR_CARD'
-                ? `Your card is now ${wwRoleName(catalog, note.role)}.`
-                : null}
-            </p>
-          ))}
-        </div>
-      ) : null}
-
-      {view.phase === 'NIGHT' ? (
-        <>
-          {inMatch && action && activeMode ? (
-            <div className="play-panel">
-              {modes.length > 1 ? (
-                <div className="row row-wrap" role="group" aria-label="Choose what to look at">
-                  {modes.map((mode) => {
-                    const selected = mode.kind === activeMode.kind
-                    return (
-                      <button
-                        key={mode.kind}
-                        type="button"
-                        className={selected ? 'choice selected' : 'choice'}
-                        aria-pressed={selected}
-                        onClick={() => {
-                          setModeKind(mode.kind)
-                          setPicked([])
-                        }}
-                      >
-                        {mode.label}
-                      </button>
-                    )
-                  })}
-                </div>
-              ) : null}
-              <p className="field">{activeMode.prompt}</p>
-              {activeMode.hint ? <p className="small">{activeMode.hint}</p> : null}
-              <div className="choices">
-                {activeMode.targets.map((target) => {
-                  const selected = picked.includes(target.id)
-                  return (
-                    <button
-                      key={target.id}
-                      type="button"
-                      className={selected ? 'choice selected' : 'choice'}
-                      aria-pressed={selected}
-                      onClick={() => pickTarget(target.id)}
-                    >
-                      {targetName(target.id)}
-                    </button>
-                  )
-                })}
+      <section className={`tb-mat${nightPrompt || reviewing ? ' scroll' : ''}`} aria-label="Table">
+        {reviewing ? (
+          <div className="tb-prompt tb-review" aria-live="polite">
+            <h3>What you learned</h3>
+            {review.map((note, index) => (
+              <div key={index} className="tb-review-item">
+                {note.role && (note.kind === 'SAW_ROLE' || note.kind === 'ROBBED') ? (
+                  <div className="tb-review-card">
+                    <RoleFace role={note.role} name={wwRoleName(catalog, note.role)} side={sideOf(note.role)} />
+                  </div>
+                ) : null}
+                <p>{describeNote(note)}</p>
               </div>
-              <div className="row">
-                {action.allowSkip ? (
+            ))}
+          </div>
+        ) : nightPrompt && action && activeMode ? (
+          <div className="tb-prompt">
+            {modes.length > 1 ? (
+              <div className="tb-choices" role="group" aria-label="Choose what to look at">
+                {modes.map((mode) => (
                   <button
+                    key={mode.kind}
                     type="button"
-                    className="secondary grow-btn"
+                    className={mode.kind === activeMode.kind ? 'tb-chip sel' : 'tb-chip'}
+                    aria-pressed={mode.kind === activeMode.kind}
                     onClick={() => {
+                      setModeKind(mode.kind)
                       setPicked([])
-                      onAction([])
                     }}
                   >
-                    {action.skipLabel || 'Skip'}
+                    {mode.label}
                   </button>
-                ) : picked.length > 0 ? (
-                  <button type="button" className="secondary grow-btn" onClick={() => setPicked([])}>
-                    Clear
-                  </button>
-                ) : null}
-                <button
-                  type="button"
-                  className="primary grow-btn"
-                  disabled={!canSubmit}
-                  onClick={() => {
-                    if (!canSubmit) return
-                    const targets = picked
-                    setPicked([])
-                    onAction(targets)
-                  }}
-                >
-                  {activeMode.submitLabel || 'Confirm'}
-                </button>
+                ))}
               </div>
-            </div>
-          ) : inMatch ? (
-            <div className="night-card" aria-live="polite">
-              <p className="night-title">Night has fallen.</p>
-              <p className="night-hint">
-                Pretend to be busy or scroll your phone. Do not show your screen to others.
-              </p>
-            </div>
-          ) : (
-            <div className="night-card" aria-live="polite">
-              <p className="night-title">Night has fallen.</p>
-              <p className="night-hint">The players are taking their night turns. Stay quiet.</p>
-            </div>
-          )}
-        </>
-      ) : null}
-
-      {inMatch && (view.phase === 'DISCUSSION' || view.phase === 'VOTE') && privateNotes.length > 0 ? (
-        <div className="notes">
-          <h3>Your private notes</h3>
-          <ul className="guide-list">
-            {privateNotes.map((line, index) => (
-              <li key={index}>{line}</li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-
-      {view.phase === 'VOTE' ? (
-        <div className="stack">
-          <p className="small" aria-live="polite">
-            {votedCount} of {view.activeSeatIds.length} voted. You can change your vote until the vote
-            is revealed.
-          </p>
-          {inMatch ? (
-            <div className="choices" role="group" aria-label="Vote for a player or skip">
-              {others.map((id) => (
+            ) : null}
+            <h3>{activeMode.prompt}</h3>
+            {activeMode.hint ? <p>{activeMode.hint}</p> : null}
+            <div className="tb-choices">
+              {activeMode.targets.map((target) => (
                 <button
-                  key={id}
+                  key={target.id}
                   type="button"
-                  className={myVote === id ? 'choice selected' : 'choice'}
-                  aria-pressed={myVote === id}
-                  onClick={() => onVote(id)}
+                  className={`${picked.includes(target.id) ? 'tb-chip sel' : 'tb-chip'}${isCenter(target.id) ? '' : ' who'}`}
+                  aria-pressed={picked.includes(target.id)}
+                  onClick={() => pickTarget(target.id)}
                 >
-                  {nameOf(id)}
+                  {isCenter(target.id) ? null : <Avatar id={target.id} name={nameOf(target.id)} className="sm" />}
+                  {targetName(target.id)}
                 </button>
               ))}
+            </div>
+          </div>
+        ) : view.phase === 'NIGHT' ? (
+          <div className="tb-scene" aria-live="polite">
+            {MoonScene}
+            <h3>Night has fallen.</h3>
+            <p>
+              {inMatch
+                ? 'Pretend to be busy or scroll your phone. Do not show your screen to others.'
+                : 'The players are taking their night turns. Stay quiet.'}
+            </p>
+          </div>
+        ) : view.phase === 'VOTE' ? (
+          <div className="tb-scene">
+            <h3>Who is a Werewolf?</h3>
+            <p>
+              {voting
+                ? 'Tap a player above to vote. A skip vote means no one is voted out.'
+                : 'The players are voting.'}
+            </p>
+            {voting ? (
               <button
                 type="button"
-                className={skippedVote ? 'choice selected' : 'choice'}
+                className={skippedVote ? 'tb-chip sel' : 'tb-chip'}
                 aria-pressed={skippedVote}
                 onClick={() => onVote(null)}
               >
                 Skip vote
               </button>
-            </div>
-          ) : null}
-          <p className="small">
-            A skip vote means no one is voted out. If more than half of the players vote to skip, the
-            skip wins. When every player has voted, the vote is revealed at once.
-          </p>
-        </div>
-      ) : null}
+            ) : null}
+          </div>
+        ) : (
+          <div className="tb-scene">
+            {SunScene}
+            <h3>The day begins.</h3>
+            <p>{inMatch ? 'Talk it over. Who is hiding something?' : 'The players are talking.'}</p>
+          </div>
+        )}
+        {inMatch && (view.phase === 'DISCUSSION' || view.phase === 'VOTE') && noteLines.length > 0 ? (
+          <button type="button" className="tb-secret-btn" onClick={() => setSecretsOpen(true)}>
+            <Icon name="reveal" size={18} />
+            My secrets
+          </button>
+        ) : null}
+      </section>
 
-      {view.phase !== 'LOBBY' ? (
-        <ul className="players compact" aria-label="Players in this match">
-          {view.activeSeatIds.map((id) => {
-            const voted = view.phase === 'VOTE' && view.votedSeatIds.includes(id)
-            return (
-              <li key={id}>
-                <span className="avatar">{nameOf(id).slice(0, 1).toUpperCase()}</span>
-                <span className="grow">
-                  {nameOf(id)}
-                  {id === seatId ? ' (you)' : ''}
-                  {voted ? <span className="tags"> · voted</span> : null}
-                </span>
-              </li>
-            )
-          })}
-        </ul>
+      <section className="tb-dock">
+        <div className="tb-status" aria-live="polite">
+          {inMatch && seatId ? (
+            <span className="tb-avatar-wrap me">
+              <Avatar id={seatId} name={nameOf(seatId)} />
+            </span>
+          ) : null}
+          <span className="tb-status-text">
+            {statusMain}
+            <small>{statusSub}</small>
+          </span>
+        </div>
+
+        {showRole && role ? (
+          <div className="tb-role">
+            <div className="tb-role-card">
+              <RoleFace role={role} name={wwRoleName(catalog, role)} side={sideOf(role)} />
+            </div>
+            <p>{wwRoleText(catalog, role)}</p>
+          </div>
+        ) : null}
+
+        {reviewing ? (
+          <button type="button" className="tb-primary" onClick={() => onContinue()}>
+            Got it
+          </button>
+        ) : null}
+        {youAreHost && view.phase === 'NIGHT' && waitingOn.length > 0 && !reviewing ? (
+          <p className="tb-hint">
+            {waitingOn.map(nameOf).join(', ')} {waitingOn.length > 1 ? 'are' : 'is'} reading a result.{' '}
+            <button type="button" className="tb-link inline" onClick={() => onContinue(waitingOn)}>
+              Skip waiting
+            </button>
+          </p>
+        ) : null}
+
+        {nightPrompt && action && activeMode ? (
+          <div className="tb-actions">
+            {action.allowSkip ? (
+              <button
+                type="button"
+                className="tb-link"
+                onClick={() => {
+                  setPicked([])
+                  onAction([])
+                }}
+              >
+                {action.skipLabel || 'Skip'}
+              </button>
+            ) : picked.length > 0 ? (
+              <button type="button" className="tb-link" onClick={() => setPicked([])}>
+                Clear
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="tb-primary"
+              disabled={!canSubmit}
+              onClick={() => {
+                if (!canSubmit) return
+                const targets = picked
+                setPicked([])
+                onAction(targets)
+              }}
+            >
+              {activeMode.submitLabel || 'Confirm'}
+            </button>
+          </div>
+        ) : null}
+
+        {youAreHost && view.phase === 'DISCUSSION' && onStartVote ? (
+          <button type="button" className="tb-primary" onClick={onStartVote}>
+            Start the vote
+          </button>
+        ) : null}
+        {youAreHost && view.phase === 'VOTE' && onFinishVote ? (
+          <button type="button" className="tb-primary" onClick={onFinishVote}>
+            Reveal the vote
+          </button>
+        ) : null}
+      </section>
+
+      {secretsOpen ? (
+        <Sheet title="What you know" onClose={() => setSecretsOpen(false)}>
+          <ul className="tb-secret-list">
+            {noteLines.map((line, index) => (
+              <li key={index}>{line}</li>
+            ))}
+          </ul>
+          <p className="tb-muted">Only you can see this.</p>
+        </Sheet>
       ) : null}
 
       {view.phase === 'REVEALED' ? (
-        <ResultOverlay eyebrow="Match revealed" title={view.outcomeTitle ?? 'Match revealed.'}>
-          <p className="result-line">
-            {view.eliminatedSeatId
-              ? `${nameOf(view.eliminatedSeatId)} was voted out.`
-              : 'No one was voted out.'}{' '}
+        <ResultSheet eyebrow="Match revealed" title={view.outcomeTitle ?? 'Match revealed.'}>
+          <p className="tb-muted">
+            {view.eliminatedSeatId ? `${nameOf(view.eliminatedSeatId)} was voted out.` : 'No one was voted out.'}{' '}
             {view.outcomeDetail}
           </p>
-          {view.winnerSeatIds.length > 0 ? (
-            <p className="ok">Winners: {view.winnerSeatIds.map(nameOf).join(', ')}</p>
-          ) : (
-            <p className="small">No player scores this match.</p>
-          )}
-          <div className="stack">
-            <h3>Final cards</h3>
-            <ul className="players compact">
-              {view.finalRoles.map((card, index) => (
-                <li
-                  className="reveal-item"
-                  key={card.seatId}
-                  style={{ animationDelay: `${index * 70}ms` }}
-                >
-                  <span className="avatar">{nameOf(card.seatId).slice(0, 1).toUpperCase()}</span>
-                  <span className="grow">
-                    {nameOf(card.seatId)}
-                    {card.seatId === seatId ? ' (you)' : ''}
-                  </span>
-                  <span className="chip">{wwRoleName(catalog, card.role)}</span>
-                </li>
+          {winners.length > 0 ? (
+            <div className="tb-winners">
+              {winners.map((id) => (
+                <span key={id} className="tb-winner">
+                  <Avatar id={id} name={nameOf(id)} className={winners.length > 8 ? '' : 'big'} />
+                  <span>{nameOf(id)}</span>
+                </span>
               ))}
-            </ul>
+            </div>
+          ) : (
+            <p className="tb-muted">No player scores this match.</p>
+          )}
+          <div className={`tb-reveals${view.finalRoles.length > 12 ? ' tiny' : view.finalRoles.length > 6 ? ' small' : ''}`}>
+            {view.finalRoles.map((card, index) => (
+              <div key={card.seatId} className="tb-reveal" style={{ animationDelay: `${index * 70}ms` }}>
+                <div className="tb-reveal-card">
+                  <RoleFace role={card.role} name={wwRoleName(catalog, card.role)} side={sideOf(card.role)} />
+                </div>
+                <span>
+                  {nameOf(card.seatId)}
+                  {card.seatId === seatId ? ' (you)' : ''}
+                </span>
+              </div>
+            ))}
           </div>
           {view.finalCenterRoles.length > 0 ? (
-            <div className="stack">
-              <h3>Center cards</h3>
-              <div className="row row-wrap">
+            <>
+              <p className="tb-eyebrow">Center cards</p>
+              <div className="tb-reveals small">
                 {view.finalCenterRoles.map((centerRole, index) => (
-                  <span className="chip" key={`${index}-${centerRole}`}>
-                    {wwRoleName(catalog, centerRole)}
-                  </span>
+                  <div key={`${index}-${centerRole}`} className="tb-reveal">
+                    <div className="tb-reveal-card">
+                      <RoleFace
+                        role={centerRole}
+                        name={wwRoleName(catalog, centerRole)}
+                        side={sideOf(centerRole)}
+                      />
+                    </div>
+                  </div>
                 ))}
               </div>
-            </div>
+            </>
           ) : null}
-          <div className="stack">
-            <h3>Votes</h3>
-            <ul className="guide-list">
-              {view.votes.map((vote) => (
-                <li key={vote.voterSeatId}>
-                  {nameOf(vote.voterSeatId)}{' '}
-                  {vote.targetSeatId === WW_VOTE_SKIP
-                    ? 'voted to skip.'
-                    : vote.targetSeatId
-                      ? `voted for ${nameOf(vote.targetSeatId)}.`
-                      : 'did not vote (abstained).'}
-                </li>
-              ))}
-            </ul>
-          </div>
+          {view.timeline.length > 0 ? (
+            <>
+              <p className="tb-eyebrow">What happened in the night</p>
+              <NightReplay
+                events={view.timeline}
+                catalog={catalog}
+                nameOf={nameOf}
+                describe={describeEvent}
+              />
+            </>
+          ) : null}
+          <p className="tb-eyebrow">Votes</p>
+          <ul className="tb-standings">
+            {view.votes.map((vote) => (
+              <li key={vote.voterSeatId}>
+                <Avatar id={vote.voterSeatId} name={nameOf(vote.voterSeatId)} />
+                <span className="grow">
+                  {nameOf(vote.voterSeatId)}
+                  <span className="tb-vote-arrow">
+                    {vote.targetSeatId === WW_VOTE_SKIP
+                      ? ' voted to skip'
+                      : vote.targetSeatId
+                        ? ` → ${nameOf(vote.targetSeatId)}`
+                        : ' abstained'}
+                  </span>
+                </span>
+              </li>
+            ))}
+          </ul>
           {youAreHost && onNewMatch ? (
-            <div className="row row-wrap result-actions">
-              <button type="button" className="primary grow-btn" onClick={onNewMatch}>
+            <div className="tb-result-actions">
+              <button type="button" className="tb-primary" onClick={onNewMatch}>
                 New match
               </button>
             </div>
           ) : (
-            <p className="small">Waiting for the host to start a new match.</p>
+            <p className="tb-muted">Waiting for the host to start a new match.</p>
           )}
-        </ResultOverlay>
+        </ResultSheet>
       ) : null}
-    </section>
+    </div>
   )
 }

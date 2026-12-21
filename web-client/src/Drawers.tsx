@@ -1,32 +1,23 @@
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   WW_MAX_CENTER,
   WW_MAX_PLAYERS,
   WW_MIN_PLAYERS,
-  LL_MAX_PLAYERS,
   type GameId,
   type GameInfo,
   type LlCardInfo,
-  type LoveLetterView,
   type PlayerView,
   type ScoreboardView,
   type WerewolfView,
   type WwRoleInfo,
 } from './protocol'
-import { wwRoleName } from './WerewolfGame'
-import {
-  ACCENT_SWATCHES,
-  BACKGROUND_SWATCHES,
-  THEME_PRESETS,
-  hexToRgba,
-  inkOn,
-  isHexColor,
-  rgbaToHex,
-  type ThemeState,
-  type ThemeSwatch,
-} from './theme'
+import { useEscape, useFocusTrap } from './dialogHooks'
+import { Icon } from './Icons'
+import { Avatar, AvatarPicker, Sheet } from './TableShell'
+import { CARD_COLORS } from './LoveLetterCards'
+import { ROLE_COLORS } from './WerewolfCards'
 
-export type DrawerKind = 'players' | 'info' | 'theme' | 'scores' | null
+export type DrawerKind = 'players' | 'info' | 'settings' | 'scores' | 'deck' | null
 export type InfoTabKind = 'rules' | 'how' | 'room'
 
 const INFO_TABS: { id: InfoTabKind; label: string }[] = [
@@ -42,453 +33,103 @@ export interface ConfirmRequest {
   onConfirm: () => void
 }
 
-export interface HostControls {
-  game: GameId
-  games: GameInfo[]
-  roundState: string
-  loveLetter: LoveLetterView | null
-  werewolf: WerewolfView | null
-  playerCount: number
-  guessedCount: number
-  scoreCount: number
-  onSelectGame: (game: GameId) => void
-  onStartRound: () => void
-  onReveal: () => void
-  onNewRound: () => void
-  onStartMatch: () => void
-  onNextRound: () => void
-  onNewMatch: () => void
-  onSetWwDeck: (roles: string[], centerCount: number) => void
-  onResetWwDeck: () => void
-  onStartWwMatch: () => void
-  onStartWwVote: () => void
-  onFinishWwVote: () => void
-  onNewWwMatch: () => void
-  onResetScores: () => void
-}
+export { useEscape, useFocusTrap }
 
-const FOCUSABLE =
-  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-
-/** Keeps keyboard focus inside the panel and returns it when the panel closes. */
-function useFocusTrap(ref: RefObject<HTMLElement | null>) {
-  useEffect(() => {
-    const node = ref.current
-    if (!node) return
-    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    const items = () =>
-      Array.from(node.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
-        (element) => element.offsetParent !== null || element === document.activeElement,
-      )
-    const firstItem = items()[0]
-    firstItem?.focus()
-    function onKey(event: KeyboardEvent) {
-      if (event.key !== 'Tab') return
-      const list = items()
-      if (list.length === 0) return
-      const first = list[0]
-      const last = list[list.length - 1]
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault()
-        last.focus()
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault()
-        first.focus()
-      }
-    }
-    node.addEventListener('keydown', onKey)
-    return () => {
-      node.removeEventListener('keydown', onKey)
-      if (previous && document.contains(previous)) previous.focus()
-    }
-  }, [ref])
-}
-
-function useEscape(onClose: () => void) {
-  useEffect(() => {
-    function onKey(event: KeyboardEvent) {
-      if (event.key === 'Escape') onClose()
-    }
-    document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
-  }, [onClose])
-}
-
-function DrawerFrame({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
-  const asideRef = useRef<HTMLElement | null>(null)
-  useEscape(onClose)
-  useFocusTrap(asideRef)
+/** True when the host's Werewolf deck fits the connected players and has a Werewolf. */
+export function werewolfDeckReady(ww: WerewolfView | null, playerCount: number): boolean {
+  if (!ww || ww.phase !== 'LOBBY') return false
+  const participants = Math.min(playerCount, WW_MAX_PLAYERS)
+  const playerCards = ww.deckRoles.length - WW_MAX_CENTER
   return (
-    <div className="drawer-layer" role="dialog" aria-modal="true" aria-label={title}>
-      <button type="button" className="drawer-backdrop" aria-label="Close" tabIndex={-1} onClick={onClose} />
-      <aside className="drawer" ref={asideRef}>
-        <div className="row">
-          <h2>{title}</h2>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close panel">
-            Close
-          </button>
-        </div>
-        {children}
-      </aside>
-    </div>
+    ww.centerCount === WW_MAX_CENTER &&
+    participants >= WW_MIN_PLAYERS &&
+    ww.deckRoles.length === participants + WW_MAX_CENTER &&
+    playerCards >= WW_MIN_PLAYERS &&
+    playerCards <= WW_MAX_PLAYERS &&
+    ww.deckRoles.includes('WEREWOLF')
   )
 }
 
-function GameOption({
-  active,
-  label,
-  onClick,
+/** The Werewolf deck builder. The host opens it from the lobby, before a match starts. */
+export function DeckDrawer({
+  ww,
+  playerCount,
+  onSetDeck,
+  onResetDeck,
+  onStart,
+  onClose,
 }: {
-  active: boolean
-  label: string
-  onClick: () => void
+  ww: WerewolfView | null
+  playerCount: number
+  onSetDeck: (roles: string[], centerCount: number) => void
+  onResetDeck: () => void
+  onStart: () => void
+  onClose: () => void
 }) {
-  return (
-    <button
-      type="button"
-      className={active ? 'secondary grow-btn game-btn active-option' : 'secondary grow-btn game-btn'}
-      disabled={active}
-      aria-pressed={active}
-      onClick={onClick}
-    >
-      {label}
-    </button>
-  )
-}
+  const catalog = ww?.roleCatalog ?? []
+  const counts: Record<string, number> = {}
+  for (const roleId of ww?.deckRoles ?? []) counts[roleId] = (counts[roleId] ?? 0) + 1
+  const playerCards = (ww?.deckRoles.length ?? 0) - WW_MAX_CENTER
+  const participants = Math.min(playerCount, WW_MAX_PLAYERS)
+  const ready = werewolfDeckReady(ww, playerCount)
 
-function HostControlsSection({ host }: { host: HostControls }) {
-  const ll = host.loveLetter
-  const llPhase = ll?.phase ?? 'LOBBY'
-  const ww = host.werewolf
-  const wwPhase = ww?.phase ?? 'LOBBY'
-  const canSwitchGame =
-    host.roundState === 'LOBBY' &&
-    (llPhase === 'LOBBY' || llPhase === 'MATCH_OVER') &&
-    (wwPhase === 'LOBBY' || wwPhase === 'REVEALED')
-  const inPlay =
-    (host.game === 'SECRET_NUMBER' && host.roundState === 'GUESSING') ||
-    (host.game === 'LOVE_LETTER' && llPhase === 'PLAYING') ||
-    (host.game === 'WEREWOLF' && wwPhase !== 'LOBBY' && wwPhase !== 'REVEALED')
-  const roundWinnerNames = (ll?.roundWinnerSeatIds ?? []).map(
-    (id) => ll?.seatNames?.[id] ?? 'Player',
-  )
-  const matchWinnerName = ll?.matchWinnerSeatId
-    ? (ll?.seatNames?.[ll.matchWinnerSeatId] ?? 'Player')
-    : null
-  const wwWinnerNames = (ww?.winnerSeatIds ?? []).map(
-    (id) => ww?.seatNames?.[id] ?? 'Player',
-  )
-  const wwCatalog = ww?.roleCatalog ?? []
-  const wwCounts: Record<string, number> = {}
-  for (const roleId of ww?.deckRoles ?? []) {
-    wwCounts[roleId] = (wwCounts[roleId] ?? 0) + 1
-  }
-  const wwCenterCount = WW_MAX_CENTER
-  const wwPlayerCards = (ww?.deckRoles.length ?? 0) - wwCenterCount
-  const wwParticipants = Math.min(host.playerCount, WW_MAX_PLAYERS)
-  const wwCardsNeeded = wwParticipants + wwCenterCount
-  const wwDeckOk =
-    wwPhase === 'LOBBY' &&
-    ww != null &&
-    ww.centerCount === wwCenterCount &&
-    wwParticipants >= WW_MIN_PLAYERS &&
-    ww.deckRoles.length === wwCardsNeeded &&
-    wwPlayerCards >= WW_MIN_PLAYERS &&
-    wwPlayerCards <= WW_MAX_PLAYERS &&
-    (wwCounts.WEREWOLF ?? 0) >= 1
-
-  function changeRoleCount(roleId: string, delta: number) {
-    if (!ww) return
-    const next = { ...wwCounts }
-    next[roleId] = (next[roleId] ?? 0) + delta
-    const roles = wwCatalog.flatMap((info) =>
-      Array.from({ length: next[info.id] ?? 0 }, () => info.id),
-    )
-    host.onSetWwDeck(roles, wwCenterCount)
+  function change(roleId: string, delta: number) {
+    const next = { ...counts, [roleId]: (counts[roleId] ?? 0) + delta }
+    const roles = catalog.flatMap((info) => Array.from({ length: next[info.id] ?? 0 }, () => info.id))
+    onSetDeck(roles, WW_MAX_CENTER)
   }
 
   return (
-    <section className="guide-section">
-      <h3>Host controls</h3>
-      <p className="small">
-        {inPlay
-          ? 'You cannot change the game or kick a player during a round or match.'
-          : 'Start rounds and choose the game here. The phone only keeps the room open.'}
+    <Sheet title="Choose the cards" onClose={onClose}>
+      <p className="tb-muted">
+        One card for each player, plus {WW_MAX_CENTER} for the center. Everyone sees the chosen cards.
       </p>
-
-      {canSwitchGame ? (
-        <div className="stack">
-          <p className="field">Game</p>
-          <div className="row row-wrap">
-            {host.games.map((game) => (
-              <GameOption
-                key={game.id}
-                active={host.game === game.id}
-                label={game.name}
-                onClick={() => host.onSelectGame(game.id)}
-              />
-            ))}
-          </div>
-        </div>
-      ) : null}
-
-      {host.game === 'SECRET_NUMBER' ? (
-        <div className="stack">
-          <h3>Secret Number</h3>
-          <p className="small">
-            {host.roundState === 'LOBBY'
-              ? 'Start a round when players are ready.'
-              : host.roundState === 'GUESSING'
-                ? `${host.guessedCount} of ${host.playerCount} players guessed.`
-                : 'Round revealed. Start a new round when ready.'}
-          </p>
-          <button
-            type="button"
-            className="primary"
-            disabled={host.roundState !== 'LOBBY'}
-            onClick={host.onStartRound}
-          >
-            Start round
-          </button>
-          <button
-            type="button"
-            className="secondary"
-            disabled={host.roundState !== 'GUESSING'}
-            onClick={host.onReveal}
-          >
-            Reveal
-          </button>
-          <button
-            type="button"
-            className="secondary"
-            disabled={host.roundState !== 'REVEALED'}
-            onClick={host.onNewRound}
-          >
-            New round
-          </button>
-        </div>
-      ) : null}
-
-      {host.game === 'LOVE_LETTER' ? (
-        <div className="stack">
-          <h3>Love Letter</h3>
-          <p className="small">
-            {llPhase === 'PLAYING'
-              ? `Round ${ll?.roundNumber ?? 0} in play.`
-              : llPhase === 'ROUND_OVER'
-                ? `Round ${ll?.roundNumber ?? 0} over.`
-                : llPhase === 'MATCH_OVER'
-                  ? 'Match over.'
-                  : `Lobby. First to ${ll?.tokenTarget ?? 7} tokens wins.`}
-          </p>
-          {roundWinnerNames.length > 0 && llPhase === 'ROUND_OVER' ? (
-            <p className="ok">Round winner: {roundWinnerNames.join(', ')}</p>
-          ) : null}
-          {matchWinnerName && llPhase === 'MATCH_OVER' ? (
-            <p className="ok">Match winner: {matchWinnerName}</p>
-          ) : null}
-          {ll && ll.activeSeatIds.length > 0 ? (
-            <ul className="players compact">
-              {ll.activeSeatIds.map((id) => (
-                <li key={id}>
-                  <span className="avatar">
-                    {(ll.seatNames?.[id] ?? 'Player').slice(0, 1).toUpperCase()}
-                  </span>
-                  <span className="grow">{ll.seatNames?.[id] ?? 'Player'}</span>
-                  <span className="chip">
-                    {ll.tokens[id] ?? 0}/{ll.tokenTarget}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          ) : null}
-          <button
-            type="button"
-            className="primary"
-            disabled={llPhase !== 'LOBBY' || host.playerCount < 2}
-            onClick={host.onStartMatch}
-          >
-            Start match
-          </button>
-          <button
-            type="button"
-            className="secondary"
-            disabled={llPhase !== 'ROUND_OVER'}
-            onClick={host.onNextRound}
-          >
-            Next round
-          </button>
-          <button
-            type="button"
-            className="secondary"
-            disabled={llPhase !== 'ROUND_OVER' && llPhase !== 'MATCH_OVER'}
-            onClick={host.onNewMatch}
-          >
-            New match
-          </button>
-          {llPhase === 'LOBBY' ? (
-            <p className="small">
-              {host.playerCount < 2
-                ? 'At least 2 players must be connected to start.'
-                : `The first ${Math.min(host.playerCount, LL_MAX_PLAYERS)} connected players play. The rest watch.`}
-            </p>
-          ) : null}
-        </div>
-      ) : null}
-
-      {host.game === 'WEREWOLF' ? (
-        <div className="stack">
-          <h3>Werewolf</h3>
-          <p className="small">
-            {wwPhase === 'NIGHT'
-              ? 'Night is in progress. Each role acts on its own phone.'
-              : wwPhase === 'DISCUSSION'
-                ? 'Day discussion is open. Start the vote when the table is ready.'
-                : wwPhase === 'VOTE'
-                  ? `${ww?.votedSeatIds.length ?? 0} of ${ww?.activeSeatIds.length ?? 0} players voted.`
-                  : wwPhase === 'REVEALED'
-                    ? 'Match revealed. Start a new match when ready.'
-                    : `Lobby. ${WW_MIN_PLAYERS} to ${WW_MAX_PLAYERS} players take part.`}
-          </p>
-          {wwPhase === 'REVEALED' && ww?.winningSide ? (
-            <p className="ok">
-              {ww.outcomeTitle ?? 'Match revealed.'}
-              {wwWinnerNames.length > 0
-                ? ` Winners: ${wwWinnerNames.join(', ')}.`
-                : ' No player scores this match.'}
-            </p>
-          ) : null}
-          {ww && ww.activeSeatIds.length > 0 ? (
-            <ul className="players compact">
-              {ww.activeSeatIds.map((id) => {
-                const finalCard = ww.finalRoles.find((card) => card.seatId === id)
-                return (
-                  <li key={id}>
-                    <span className="avatar">
-                      {(ww.seatNames?.[id] ?? 'Player').slice(0, 1).toUpperCase()}
-                    </span>
-                    <span className="grow">{ww.seatNames?.[id] ?? 'Player'}</span>
-                    {finalCard ? (
-                      <span className="chip">{wwRoleName(wwCatalog, finalCard.role)}</span>
-                    ) : null}
-                  </li>
-                )
-              })}
-            </ul>
-          ) : null}
-          {wwPhase === 'LOBBY' && ww ? (
-            <div className="stack">
-              <p className="field">Cards for this match</p>
-              <p className="small">
-                Choose the deck before every match. Everyone can see the chosen cards. There are
-                always {wwCenterCount} center cards, so choose {wwCenterCount} more cards than the
-                number of players. Center cards are cards nobody holds at the start.
-              </p>
-              {wwCatalog.map((info) => {
-                const count = wwCounts[info.id] ?? 0
-                return (
-                  <div className="row" key={info.id}>
-                    <span className="grow">{info.name}</span>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      aria-label={`Remove one ${info.name}`}
-                      disabled={count <= 0 || wwPlayerCards <= WW_MIN_PLAYERS}
-                      onClick={() => changeRoleCount(info.id, -1)}
-                    >
-                      −
-                    </button>
-                    <span className="chip">{count}</span>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      aria-label={`Add one ${info.name}`}
-                      disabled={count >= info.maxCount || wwPlayerCards >= WW_MAX_PLAYERS}
-                      onClick={() => changeRoleCount(info.id, 1)}
-                    >
-                      +
-                    </button>
-                  </div>
-                )
-              })}
-              <div className="row">
-                <span className="grow">Center cards (always {wwCenterCount})</span>
-                <span className="chip">{wwCenterCount}</span>
-              </div>
-              <p className="small">
-                {wwPlayerCards} player cards and {wwCenterCount} center cards. {wwParticipants}{' '}
-                players will take part, so {wwCardsNeeded} cards are needed.
-              </p>
-              {!wwDeckOk ? (
-                <p className="notice">
-                  Adjust the cards until there are {wwCenterCount} center cards, the total matches the
-                  players, and at least one Werewolf is in the deck. You can tap Default deck to fix
-                  the deck.
-                </p>
-              ) : null}
-              <button type="button" className="secondary" onClick={host.onResetWwDeck}>
-                Default deck
-              </button>
-            </div>
-          ) : null}
-          <button
-            type="button"
-            className="primary"
-            disabled={wwPhase !== 'LOBBY' || !wwDeckOk}
-            onClick={host.onStartWwMatch}
-          >
-            Start match
-          </button>
-          <button
-            type="button"
-            className="secondary"
-            disabled={wwPhase !== 'DISCUSSION'}
-            onClick={host.onStartWwVote}
-          >
-            Start vote
-          </button>
-          <button
-            type="button"
-            className="secondary"
-            disabled={wwPhase !== 'VOTE'}
-            onClick={host.onFinishWwVote}
-          >
-            Finish vote
-          </button>
-          <button
-            type="button"
-            className="secondary"
-            disabled={wwPhase !== 'REVEALED'}
-            onClick={host.onNewWwMatch}
-          >
-            New match
-          </button>
-          {wwPhase === 'LOBBY' ? (
-            <p className="small">
-              {host.playerCount < WW_MIN_PLAYERS
-                ? `At least ${WW_MIN_PLAYERS} players must be connected to start.`
-                : `The first ${Math.min(host.playerCount, WW_MAX_PLAYERS)} connected players play. The rest watch.`}
-            </p>
-          ) : null}
-          {wwPhase === 'NIGHT' ? (
-            <p className="small">
-              The host does not see roles. The night moves on by itself after each role acts.
-            </p>
-          ) : null}
-        </div>
-      ) : null}
-
-      <div className="stack">
-        <button type="button" className="secondary" onClick={host.onResetScores}>
-          Reset scoreboard
+      <ul className="tb-deck">
+        {catalog.map((info) => {
+          const count = counts[info.id] ?? 0
+          return (
+            <li key={info.id}>
+              <span className="tb-seal" style={{ ['--ca' as string]: ROLE_COLORS[info.id] ?? '#7a6a55' }}>
+                {info.name.slice(0, 1)}
+              </span>
+              <span className="tb-deck-name">{info.name}</span>
+              <span className="tb-stepper">
+                <button
+                  type="button"
+                  aria-label={`Remove one ${info.name}`}
+                  disabled={count <= 0 || playerCards <= WW_MIN_PLAYERS}
+                  onClick={() => change(info.id, -1)}
+                >
+                  <Icon name="remove" size={20} />
+                </button>
+                <b>{count}</b>
+                <button
+                  type="button"
+                  aria-label={`Add one ${info.name}`}
+                  disabled={count >= info.maxCount || playerCards >= WW_MAX_PLAYERS}
+                  onClick={() => change(info.id, 1)}
+                >
+                  <Icon name="add" size={20} />
+                </button>
+              </span>
+            </li>
+          )
+        })}
+      </ul>
+      <p className={ready ? 'tb-deck-sum ok' : 'tb-deck-sum'}>
+        {ready
+          ? `Ready: ${participants} players and ${WW_MAX_CENTER} center cards.`
+          : `${participants} players need ${participants + WW_MAX_CENTER} cards in total, with at least one Werewolf. You have ${playerCards + WW_MAX_CENTER}.`}
+      </p>
+      <div className="tb-row-2 tb-sticky-foot">
+        <button type="button" className="tb-ghost-sm" onClick={onResetDeck}>
+          Default deck
         </button>
-        <p className="small">
-          {host.scoreCount === 0
-            ? 'The scoreboard is empty. Wins are added for each game.'
-            : 'This clears every win for every game in this room. It cannot be undone.'}
-        </p>
+        <button type="button" className="tb-gold-sm" disabled={!ready} onClick={onStart}>
+          Deal the cards
+        </button>
       </div>
-    </section>
+    </Sheet>
   )
 }
 
@@ -500,10 +141,9 @@ interface PlayersDrawerProps {
   youAreHost: boolean
   kickDisabled: boolean
   kickDisabledReason: string
-  host: HostControls | null
-  alertsEnabled: boolean
   shareLabel: string
-  onToggleAlerts: () => void
+  avatar: string
+  onAvatar: (avatar: string) => void
   onShare: () => void
   onRename: (newName: string) => void
   onKick: (player: PlayerView) => void
@@ -511,6 +151,7 @@ interface PlayersDrawerProps {
   onClose: () => void
 }
 
+/** Your own profile: avatar, name, share and leave. The host also gets a list to remove players. */
 export function PlayersDrawer({
   players,
   seatId,
@@ -519,10 +160,9 @@ export function PlayersDrawer({
   youAreHost,
   kickDisabled,
   kickDisabledReason,
-  host,
-  alertsEnabled,
   shareLabel,
-  onToggleAlerts,
+  avatar,
+  onAvatar,
   onShare,
   onRename,
   onKick,
@@ -534,118 +174,85 @@ export function PlayersDrawer({
     setDraft(myName)
   }, [myName])
   const trimmed = draft.trim()
-  const canRename = canAct && trimmed.length > 0 && trimmed !== myName && trimmed.length <= 24
+  const others = players.filter((player) => player.seatId !== seatId)
+  const nameTaken = others.some((player) => player.name.trim().toLowerCase() === trimmed.toLowerCase())
+  const canRename = canAct && trimmed.length > 0 && trimmed !== myName && trimmed.length <= 24 && !nameTaken
 
   return (
-    <DrawerFrame title={youAreHost ? 'Host' : `Players (${players.length})`} onClose={onClose}>
-      {host ? <HostControlsSection host={host} /> : null}
-
-      <section className="guide-section">
-        <h3>Players ({players.length})</h3>
-        {players.length === 0 ? (
-          <p className="small">No players are connected yet.</p>
-        ) : (
-          <ul className="players compact">
-            {players.map((player) => (
-              <li key={player.seatId}>
-                <span className="avatar">{player.name.slice(0, 1).toUpperCase()}</span>
-                <span className="grow">
-                  {player.name}
-                  {player.seatId === seatId ? ' (you)' : ''}
-                </span>
-                {canAct && youAreHost && player.seatId !== seatId ? (
-                  <button
-                    type="button"
-                    className="small-btn danger-text"
-                    onClick={() => onKick(player)}
-                    disabled={kickDisabled}
-                    title={kickDisabled ? kickDisabledReason : undefined}
-                  >
-                    Kick
-                  </button>
-                ) : null}
-              </li>
-            ))}
-          </ul>
-        )}
-        {youAreHost && canAct ? (
-          <p className="small">
-            {kickDisabled
-              ? kickDisabledReason
-              : 'You can kick a player when no round is in play.'}
-          </p>
-        ) : null}
-      </section>
-
+    <Sheet title="Profile" onClose={onClose}>
       {canAct ? (
-        <section className="guide-section">
-          <h3>Your name</h3>
+        <>
+          <AvatarPicker value={avatar} onChange={onAvatar} />
           <form
-            className="form"
+            className="tb-name-form"
             onSubmit={(event) => {
               event.preventDefault()
               if (canRename) onRename(trimmed)
             }}
           >
-            <label className="field" htmlFor="rename-input">
-              Display name
-            </label>
-            <div className="row">
+            <label htmlFor="rename-input">Your name</label>
+            <div className="tb-name-row">
               <input
                 id="rename-input"
+                className="tb-input light"
                 value={draft}
                 maxLength={24}
                 autoComplete="off"
                 autoCapitalize="words"
                 onChange={(event) => setDraft(event.target.value)}
               />
-              <button type="submit" className="secondary" disabled={!canRename}>
-                Save name
+              <button type="submit" className="tb-gold-sm" disabled={!canRename}>
+                Save
               </button>
             </div>
-            <p className="small">You keep your seat, cards and score. Others see the new name at once.</p>
+            {nameTaken ? (
+              <p className="tb-hint-warn" role="alert">
+                Someone at the table already uses that name.
+              </p>
+            ) : null}
           </form>
+        </>
+      ) : null}
+
+      {youAreHost && canAct && others.length > 0 ? (
+        <section className="tb-kick">
+          <h3>Remove a player</h3>
+          <ul>
+            {others.map((player) => (
+              <li key={player.seatId}>
+                <Avatar id={player.seatId} name={player.name} />
+                <span className="tb-board-name">{player.name}</span>
+                <button
+                  type="button"
+                  className="tb-kick-btn"
+                  onClick={() => onKick(player)}
+                  disabled={kickDisabled}
+                  title={kickDisabled ? kickDisabledReason : undefined}
+                >
+                  Kick
+                </button>
+              </li>
+            ))}
+          </ul>
+          {kickDisabled ? <p className="tb-muted">{kickDisabledReason}</p> : null}
         </section>
       ) : null}
 
       {canAct ? (
-        <section className="guide-section">
-          <h3>Invite more players</h3>
-          <button type="button" className="secondary" onClick={onShare}>
-            {shareLabel || 'Share room link'}
+        <div className="tb-row-2">
+          <button type="button" className="tb-ghost-sm" onClick={onShare}>
+            <Icon name="share" size={18} />
+            {shareLabel || 'Share link'}
           </button>
-          <p className="small">Sends the room link with your phone’s share menu, or copies it.</p>
-        </section>
-      ) : null}
-
-      <section className="guide-section">
-        <h3>Turn alerts</h3>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={alertsEnabled}
-          className={alertsEnabled ? 'switch on' : 'switch'}
-          onClick={onToggleAlerts}
-        >
-          <span className="switch-track" aria-hidden="true">
-            <span className="switch-thumb" />
-          </span>
-          <span>Vibrate when it is my turn</span>
-        </button>
-        <p className="small">
-          Your phone vibrates when your turn or your vote is needed. It may not work when the phone is
-          on silent.
-        </p>
-      </section>
-
-      {canAct ? (
-        <button type="button" className="danger" onClick={onLeave}>
-          Leave room
-        </button>
+          <button type="button" className="tb-leave-btn" onClick={onLeave}>
+            <Icon name="logout" size={18} />
+            Leave room
+          </button>
+        </div>
       ) : (
-        <p className="small">Reconnect to the room to leave your seat.</p>
+        <p className="tb-muted">Reconnect to the room to leave your seat.</p>
       )}
-    </DrawerFrame>
+    </Sheet>
   )
 }
 
@@ -700,8 +307,8 @@ export function InfoDrawer({
   onClose: () => void
 }) {
   return (
-    <DrawerFrame title="Rules" onClose={onClose}>
-      <div className="tabs" role="tablist" aria-label="Rules sections">
+    <Sheet title="Rules" onClose={onClose}>
+      <div className="tb-tabs" role="tablist" aria-label="Rules sections">
         {INFO_TABS.map((item) => (
           <button
             key={item.id}
@@ -710,14 +317,14 @@ export function InfoDrawer({
             id={`info-tab-${item.id}`}
             aria-selected={tab === item.id}
             aria-controls="info-tab-panel"
-            className={tab === item.id ? 'tab selected' : 'tab'}
+            className={tab === item.id ? 'tb-tab on' : 'tb-tab'}
             onClick={() => onTabChange(item.id)}
           >
             {item.label}
           </button>
         ))}
       </div>
-      <div id="info-tab-panel" role="tabpanel" aria-labelledby={`info-tab-${tab}`} className="tab-panel">
+      <div id="info-tab-panel" role="tabpanel" aria-labelledby={`info-tab-${tab}`} className="tb-guide">
       {tab === 'how' ? <HowToPlay game={game} /> : null}
       {tab === 'rules' ? (
         <>
@@ -737,15 +344,18 @@ export function InfoDrawer({
           </section>
           <section className="guide-section">
             <h3>Cards</h3>
-            <ul className="guide-list">
+            <ul className="tb-rule-cards">
               {[...cardCatalog]
                 .sort((a, b) => a.value - b.value)
                 .map((card) => (
                   <li key={card.value}>
-                    <strong>
-                      {card.value} · {card.name}
-                    </strong>
-                    : {card.text}
+                    <span className="tb-seal" style={{ ['--ca' as string]: CARD_COLORS[card.value] }}>
+                      {card.value}
+                    </span>
+                    <span>
+                      <strong>{card.name}</strong>
+                      {card.text}
+                    </span>
                   </li>
                 ))}
             </ul>
@@ -799,26 +409,30 @@ export function InfoDrawer({
           </section>
           <section className="guide-section">
             <h3>Werewolf roles</h3>
-            <ul className="guide-list">
+            <ul className="tb-rule-cards">
               {roleCatalog.map((role) => (
                 <li key={role.id}>
-                  <strong>{role.name}</strong>: {role.text}
+                  <span className="tb-seal" style={{ ['--ca' as string]: ROLE_COLORS[role.id] ?? '#7a6a55' }}>
+                    {role.name.slice(0, 1)}
+                  </span>
+                  <span>
+                    <strong>{role.name}</strong>
+                    {role.text}
+                  </span>
                 </li>
               ))}
             </ul>
           </section>
           <section className="guide-section">
             <h3>Night order</h3>
-            <ul className="guide-list">
+            <ol className="tb-night-order">
               {roleCatalog
                 .filter((role) => role.actsAtNight)
                 .sort((a, b) => a.nightOrder - b.nightOrder)
-                .map((role, index) => (
-                  <li key={role.id}>
-                    {index + 1}. {role.name}
-                  </li>
+                .map((role) => (
+                  <li key={role.id}>{role.name}</li>
                 ))}
-            </ul>
+            </ol>
           </section>
         </>
       ) : null}
@@ -855,7 +469,7 @@ export function InfoDrawer({
         </>
       ) : null}
       </div>
-    </DrawerFrame>
+    </Sheet>
   )
 }
 
@@ -863,6 +477,7 @@ export function ScoresDrawer({
   games,
   scoreboard,
   currentGame,
+  players = [],
   canReset,
   onResetScores,
   onClose,
@@ -870,6 +485,8 @@ export function ScoresDrawer({
   games: GameInfo[]
   scoreboard: ScoreboardView
   currentGame: GameId
+  /** Used to give each name the same avatar color as at the table. */
+  players?: PlayerView[]
   canReset: boolean
   onResetScores: () => void
   onClose: () => void
@@ -890,333 +507,91 @@ export function ScoresDrawer({
     : []
 
   return (
-    <DrawerFrame title="Scores" onClose={onClose}>
-      <div className="stack">
-        <label className="field" htmlFor="scores-game">
-          Leaderboard
+    <Sheet title="Scores" onClose={onClose}>
+      {games.length > 1 ? (
+        <label className="tb-select">
+          <span>Leaderboard</span>
+          <select value={gameId} onChange={(event) => setSelected(event.target.value as GameId)}>
+            {games.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.name}
+              </option>
+            ))}
+          </select>
+          <Icon name="chevron" size={22} />
         </label>
-        <select
-          id="scores-game"
-          className="select"
-          value={gameId}
-          onChange={(event) => setSelected(event.target.value as GameId)}
-        >
-          {games.map((item) => (
-            <option key={item.id} value={item.id}>
-              {item.name}
-            </option>
-          ))}
-        </select>
-      </div>
+      ) : null}
       {games.length === 0 ? (
-        <p className="small">No games are open in this room yet.</p>
+        <p className="tb-muted">No games are open in this room yet.</p>
       ) : entries.length === 0 ? (
-        <p className="small">No wins yet for {game?.name ?? 'this game'}.</p>
+        <div className="tb-empty">
+          <Icon name="trophy" size={40} />
+          <p>No wins yet for {game?.name ?? 'this game'}.</p>
+        </div>
       ) : (
-        <ol className="players compact score-list">
+        <ol className="tb-board">
           {entries.map((entry, index) => (
-            <li key={entry.playerId}>
-              <span className={index === 0 ? 'rank top' : 'rank'} aria-label={`Rank ${index + 1}`}>
-                {index + 1}
+            <li key={entry.playerId} className={index === 0 ? 'first' : ''}>
+              <span className="tb-rank" aria-label={`Rank ${index + 1}`}>
+                {index === 0 ? <Icon name="trophy" size={18} /> : index + 1}
               </span>
-              <span className="grow">{entry.name}</span>
-              <span className="chip">
-                {entry.wins[gameId] ?? 0} {(entry.wins[gameId] ?? 0) === 1 ? 'win' : 'wins'}
+              <Avatar id={players.find((p) => p.name === entry.name)?.seatId ?? entry.playerId} name={entry.name} />
+              <span className="tb-board-name">{entry.name}</span>
+              <span className="tb-wins">
+                <b>{entry.wins[gameId] ?? 0}</b> {(entry.wins[gameId] ?? 0) === 1 ? 'win' : 'wins'}
               </span>
             </li>
           ))}
         </ol>
       )}
-      <p className="small">
+      <p className="tb-muted tb-foot">
         Each game has its own leaderboard. Scores are saved for this room and stay when hosting restarts.
       </p>
       {canReset ? (
-        <div className="stack">
-          <button type="button" className="secondary" onClick={onResetScores}>
-            Reset scoreboard
-          </button>
-          <p className="small">Clears every win for every game in this room. It cannot be undone.</p>
-        </div>
-      ) : null}
-    </DrawerFrame>
-  )
-}
-
-function CheckIcon() {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      width="18"
-      height="18"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="3"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M5 12.5 L10 17.5 L19 7" />
-    </svg>
-  )
-}
-
-function PencilIcon() {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      width="12"
-      height="12"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2.4"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M4 20 L5 15 L16 4 L20 8 L9 19 Z" />
-      <path d="M14 6 L18 10" />
-    </svg>
-  )
-}
-
-interface ColorDraft {
-  hex: string
-  r: string
-  g: string
-  b: string
-  a: string
-}
-
-function makeDraft(value: string): ColorDraft {
-  const rgba = hexToRgba(value)
-  return { hex: value, r: String(rgba.r), g: String(rgba.g), b: String(rgba.b), a: String(rgba.a) }
-}
-
-function draftToHex(draft: ColorDraft): string | null {
-  const parts = [draft.r, draft.g, draft.b, draft.a].map((part) => Number(part))
-  if (parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return null
-  return rgbaToHex({ r: parts[0], g: parts[1], b: parts[2], a: parts[3] })
-}
-
-function ColorEditor({
-  label,
-  value,
-  onChange,
-  onDone,
-}: {
-  label: string
-  value: string
-  onChange: (hex: string) => void
-  onDone: () => void
-}) {
-  const [draft, setDraft] = useState<ColorDraft>(() => makeDraft(value))
-  const lastRef = useRef(value)
-
-  useEffect(() => {
-    if (value !== lastRef.current) {
-      lastRef.current = value
-      setDraft(makeDraft(value))
-    }
-  }, [value])
-
-  function emit(next: string) {
-    lastRef.current = next
-    onChange(next)
-  }
-
-  function changeHex(raw: string) {
-    const clean = raw.trim()
-    const candidate = clean.startsWith('#') ? clean : `#${clean}`
-    if (isHexColor(candidate)) {
-      const next = candidate.toLowerCase()
-      setDraft({ ...makeDraft(next), hex: clean })
-      emit(next)
-    } else {
-      setDraft((current) => ({ ...current, hex: clean }))
-    }
-  }
-
-  function changeChannel(key: 'r' | 'g' | 'b' | 'a', raw: string) {
-    const digits = raw.replace(/[^0-9]/g, '').slice(0, 3)
-    const nextDraft = { ...draft, [key]: digits }
-    const hex = draftToHex(nextDraft)
-    setDraft(hex ? { ...nextDraft, hex } : nextDraft)
-    if (hex) emit(hex)
-  }
-
-  return (
-    <div className="color-editor">
-      <div className="color-editor-top">
-        <span className="color-preview" aria-hidden="true">
-          <span style={{ background: value }} />
-        </span>
-        <label className="color-hex">
-          <span className="field">Hex</span>
-          <input
-            value={draft.hex}
-            onChange={(event) => changeHex(event.target.value)}
-            maxLength={9}
-            spellCheck={false}
-            autoComplete="off"
-            autoCapitalize="characters"
-            aria-label={`${label} hex code`}
-          />
-        </label>
-      </div>
-      <div className="rgba-grid">
-        {(['r', 'g', 'b', 'a'] as const).map((key) => (
-          <label className="rgba-field" key={key}>
-            <span>{key.toUpperCase()}</span>
-            <input
-              inputMode="numeric"
-              value={draft[key]}
-              onChange={(event) => changeChannel(key, event.target.value)}
-              maxLength={3}
-              aria-label={`${label} ${key.toUpperCase()}`}
-            />
-          </label>
-        ))}
-      </div>
-      <div className="row color-editor-foot">
-        <p className="small">A is alpha. 255 is solid, 0 is clear.</p>
-        <button type="button" className="small-btn" onClick={onDone}>
-          Done
+        <button type="button" className="tb-ghost-sm tb-reset" onClick={onResetScores}>
+          Reset scoreboard
         </button>
-      </div>
-    </div>
+      ) : null}
+    </Sheet>
   )
 }
 
-function ColorRow({
-  label,
-  swatches,
-  value,
-  editing,
-  onPick,
-  onToggleEdit,
-  children,
+export function SettingsDrawer({
+  alertsEnabled,
+  reduceMotion,
+  onToggleAlerts,
+  onToggleReduceMotion,
+  onClose,
 }: {
-  label: string
-  swatches: ThemeSwatch[]
-  value: string
-  editing: boolean
-  onPick: (hex: string) => void
-  onToggleEdit: () => void
-  children: ReactNode
+  alertsEnabled: boolean
+  reduceMotion: boolean
+  onToggleAlerts: () => void
+  onToggleReduceMotion: () => void
+  onClose: () => void
 }) {
-  const current = value.toLowerCase()
   return (
-    <section className="guide-section">
-      <h3>{label}</h3>
-      <div className="swatch-row" role="group" aria-label={`${label} colors`}>
-        {swatches.map((swatch) => {
-          const selected = current === swatch.hex.toLowerCase()
-          return (
-            <button
-              key={swatch.id}
-              type="button"
-              className={selected ? 'swatch selected' : 'swatch'}
-              style={{ background: swatch.hex, color: inkOn(swatch.hex) }}
-              aria-label={`${swatch.name} ${label.toLowerCase()}`}
-              aria-pressed={selected}
-              title={swatch.name}
-              onClick={() => onPick(swatch.hex)}
-            >
-              {selected ? <CheckIcon /> : null}
-            </button>
-          )
-        })}
-        <button
-          type="button"
-          className={editing ? 'swatch swatch-custom editing' : 'swatch swatch-custom'}
-          aria-label={`Custom ${label.toLowerCase()} color`}
-          aria-pressed={editing}
-          title="Custom color"
-          onClick={onToggleEdit}
-        >
-          <span className="swatch-rainbow" aria-hidden="true" />
-          <span className="swatch-pencil" aria-hidden="true">
-            <PencilIcon />
+    <Sheet title="Settings" onClose={onClose}>
+      <div className="tb-settings">
+        <button type="button" role="switch" aria-checked={alertsEnabled} className="tb-setting" onClick={onToggleAlerts}>
+          <span className="tb-setting-text">
+            <b>Vibrate on my turn</b>
+            <small>Your phone vibrates when your turn or your vote is needed. It may not work when the phone is on silent.</small>
+          </span>
+          <span className={alertsEnabled ? 'tb-switch on' : 'tb-switch'} aria-hidden="true">
+            <span />
+          </span>
+        </button>
+        <button type="button" role="switch" aria-checked={reduceMotion} className="tb-setting" onClick={onToggleReduceMotion}>
+          <span className="tb-setting-text">
+            <b>Reduce motion</b>
+            <small>Turns off card flights, pops and other animation.</small>
+          </span>
+          <span className={reduceMotion ? 'tb-switch on' : 'tb-switch'} aria-hidden="true">
+            <span />
           </span>
         </button>
       </div>
-      {editing ? children : null}
-    </section>
-  )
-}
-
-export function ThemeDrawer({
-  theme,
-  onChange,
-  onClose,
-}: {
-  theme: ThemeState
-  onChange: (theme: ThemeState) => void
-  onClose: () => void
-}) {
-  const [editing, setEditing] = useState<'background' | 'accent' | null>(null)
-
-  function setColors(background: string, accent: string) {
-    const preset = THEME_PRESETS.find(
-      (item) =>
-        item.background.toLowerCase() === background.toLowerCase() &&
-        item.accent.toLowerCase() === accent.toLowerCase(),
-    )
-    onChange({ presetId: preset?.id ?? null, background, accent })
-  }
-
-  return (
-    <DrawerFrame title="Theme" onClose={onClose}>
-      <p className="small">Pick a background color and an accent color. Text stays easy to read.</p>
-      <ColorRow
-        label="Background"
-        swatches={BACKGROUND_SWATCHES}
-        value={theme.background}
-        editing={editing === 'background'}
-        onPick={(hex) => {
-          setEditing(null)
-          setColors(hex, theme.accent)
-        }}
-        onToggleEdit={() => setEditing((current) => (current === 'background' ? null : 'background'))}
-      >
-        <ColorEditor
-          label="Background"
-          value={theme.background}
-          onChange={(hex) => setColors(hex, theme.accent)}
-          onDone={() => setEditing(null)}
-        />
-      </ColorRow>
-      <ColorRow
-        label="Accent"
-        swatches={ACCENT_SWATCHES}
-        value={theme.accent}
-        editing={editing === 'accent'}
-        onPick={(hex) => {
-          setEditing(null)
-          setColors(theme.background, hex)
-        }}
-        onToggleEdit={() => setEditing((current) => (current === 'accent' ? null : 'accent'))}
-      >
-        <ColorEditor
-          label="Accent"
-          value={theme.accent}
-          onChange={(hex) => setColors(theme.background, hex)}
-          onDone={() => setEditing(null)}
-        />
-      </ColorRow>
-      <div className="stack">
-        <button
-          type="button"
-          className="secondary"
-          onClick={() => {
-            setEditing(null)
-            setColors(THEME_PRESETS[0].background, THEME_PRESETS[0].accent)
-          }}
-        >
-          Reset to {THEME_PRESETS[0].name}
-        </button>
-      </div>
-    </DrawerFrame>
+    </Sheet>
   )
 }
 

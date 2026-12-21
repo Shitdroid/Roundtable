@@ -1,5 +1,6 @@
 package com.shitdroid.roundtable.server
 
+import com.shitdroid.roundtable.protocol.AvatarPayload
 import com.shitdroid.roundtable.protocol.ClientMessage
 import com.shitdroid.roundtable.protocol.ErrorPayload
 import com.shitdroid.roundtable.protocol.GameCatalog
@@ -40,6 +41,7 @@ import com.shitdroid.roundtable.protocol.WwActionView
 import com.shitdroid.roundtable.protocol.WwDeckPayload
 import com.shitdroid.roundtable.protocol.WwNoteKind
 import com.shitdroid.roundtable.protocol.WwNoteView
+import com.shitdroid.roundtable.protocol.WwTimelineEvent
 import com.shitdroid.roundtable.protocol.WwPhase
 import com.shitdroid.roundtable.protocol.WwRole
 import com.shitdroid.roundtable.protocol.WwRoleCard
@@ -99,6 +101,7 @@ class ProtocolContractTest {
             "WwDeckPayload" to fields(WwDeckPayload.serializer()),
             "KickPayload" to fields(KickPayload.serializer()),
             "RenamePayload" to fields(RenamePayload.serializer()),
+            "AvatarPayload" to fields(AvatarPayload.serializer()),
             "WwActionPayload" to fields(WwActionPayload.serializer()),
             "WwVotePayload" to fields(WwVotePayload.serializer()),
             "JoinPayload" to fields(JoinPayload.serializer()),
@@ -116,6 +119,7 @@ class ProtocolContractTest {
             "WwActionModeView" to fields(WwActionMode.serializer()),
             "WwActionView" to fields(WwActionView.serializer()),
             "WwNoteView" to fields(WwNoteView.serializer()),
+            "WwTimelineEvent" to fields(WwTimelineEvent.serializer()),
             "WerewolfView" to fields(WerewolfView.serializer()),
             "ViewPayload" to fields(ViewPayload.serializer()),
             "LlDiscardView" to fields(LlDiscardView.serializer()),

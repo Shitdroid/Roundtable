@@ -1,0 +1,618 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="dark light" />
+<title>Roundtable · Love Letter · table prototype</title>
+<style>
+/* ───────────── Tokens ───────────── */
+:root {
+  --serif: 'Iowan Old Style', 'Palatino Linotype', Palatino, 'Book Antiqua', Georgia, serif;
+  --sans: system-ui, -apple-system, 'Segoe UI', sans-serif;
+
+  --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px; --space-5: 24px; --space-6: 32px;
+  --r-sm: 10px; --r-md: 16px; --r-lg: 26px;
+
+  --paper: #f6ebd2; --paper-d: #e7d6b2; --ink: #3b2a1f; --ink-soft: #6d5642;
+  --gold-1: #f2c866; --gold-2: #d7a23d; --gold-edge: #9c6f1f;
+  --danger: #c4573f;
+
+  /* theme: walnut (default) */
+  --bg1: #261811; --bg2: #3b271b; --felt: #3a5a45; --felt-2: #2b4535;
+  --fg: #f7ecd6; --fg-mute: #c9b497; --glow: rgba(255, 190, 110, .24);
+  --sheet: #f6ebd2; --sheet-ink: #3b2a1f;
+}
+[data-theme='parchment'] {
+  --bg1: #d8c5a0; --bg2: #ecdfc3; --felt: #7f9b6b; --felt-2: #688556;
+  --fg: #3b2a1f; --fg-mute: #7a634b; --glow: rgba(255, 244, 210, .7);
+}
+[data-theme='evening'] {
+  --bg1: #1b1829; --bg2: #2b2541; --felt: #405073; --felt-2: #303d5c;
+  --fg: #f1e8e0; --fg-mute: #b7acc4; --glow: rgba(190, 150, 255, .2);
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  font: 16px/1.4 var(--sans); color: var(--fg);
+  background: #14100d;
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+button { font: inherit; color: inherit; border: 0; background: none; padding: 0; cursor: pointer; }
+button:focus-visible { outline: 3px solid var(--gold-1); outline-offset: 2px; }
+
+/* ───────────── Stage (desktop shows a phone-sized frame) ───────────── */
+.stage { min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 16px; }
+.phone {
+  position: relative; width: 100%; max-width: 410px; height: min(100dvh - 32px, 820px);
+  display: grid; grid-template-rows: auto auto 1fr auto; overflow: hidden;
+  border-radius: 34px; box-shadow: 0 0 0 8px #0b0908, 0 30px 70px rgba(0, 0, 0, .6);
+  background:
+    radial-gradient(120% 60% at 50% -10%, var(--glow), transparent 65%),
+    linear-gradient(180deg, var(--bg2), var(--bg1));
+}
+/* wood grain + paper noise on everything behind the cards */
+.phone::before {
+  content: ''; position: absolute; inset: 0; pointer-events: none; opacity: .5; mix-blend-mode: soft-light;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='240' height='240'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 .5  0 0 0 0 .4  0 0 0 0 .3  0 0 0 .55 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+}
+.phone > * { position: relative; }
+@media (max-width: 460px) {
+  .stage { padding: 0; }
+  .phone { height: 100dvh; max-width: none; border-radius: 0; box-shadow: none; }
+}
+
+/* ───────────── Top bar ───────────── */
+.top { display: flex; align-items: center; gap: var(--space-2); padding: calc(var(--space-3) + env(safe-area-inset-top)) var(--space-3) var(--space-2); }
+.top-title { flex: 1; text-align: center; min-width: 0; }
+.top-title b { display: block; font: 700 19px/1.1 var(--serif); letter-spacing: .2px; }
+.top-title span { font-size: 11.5px; letter-spacing: 1.6px; text-transform: uppercase; color: var(--fg-mute); }
+.icon-btn { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; color: var(--fg); background: rgba(255, 255, 255, .07); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .08); transition: transform .12s, background .2s; }
+.icon-btn:active { transform: scale(.93); background: rgba(255, 255, 255, .14); }
+.icon-btn svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+
+/* ───────────── Opponents ───────────── */
+.opps { display: flex; justify-content: space-evenly; gap: var(--space-2); padding: var(--space-2) var(--space-3) var(--space-3); }
+.opp { position: relative; display: flex; flex-direction: column; align-items: center; gap: 5px; min-width: 70px; padding: 2px 0; border-radius: var(--r-md); transition: opacity .3s, filter .3s; }
+.avatar-wrap { position: relative; width: 60px; height: 60px; display: grid; place-items: center; }
+.avatar { width: 50px; height: 50px; border-radius: 50%; display: grid; place-items: center; font: 700 21px var(--serif); color: var(--paper); background: var(--c); box-shadow: 0 3px 0 rgba(0, 0, 0, .28), inset 0 2px 3px rgba(255, 255, 255, .35); }
+.ring { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg); pointer-events: none; }
+.ring circle { fill: none; stroke-width: 3.5; }
+.ring .track { stroke: rgba(255, 255, 255, .12); }
+.ring .bar { stroke: var(--gold-1); stroke-linecap: round; stroke-dasharray: 188.5; animation: drain var(--dur, 60s) linear var(--delay, 0s) forwards; }
+@keyframes drain { to { stroke-dashoffset: 188.5; } }
+.opp.turn .avatar { animation: breathe 2.2s ease-in-out infinite; }
+@keyframes breathe { 50% { transform: scale(1.06); } }
+.opp-name { font: 600 13px var(--sans); max-width: 78px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pips { display: flex; gap: 3px; height: 11px; }
+.pip { width: 11px; height: 11px; fill: none; stroke: var(--fg-mute); stroke-width: 2; opacity: .7; }
+.pip.on { fill: var(--danger); stroke: #ffd2c4; opacity: 1; }
+.badge { position: absolute; right: -2px; bottom: -2px; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; background: var(--paper); color: var(--ink); box-shadow: 0 2px 4px rgba(0, 0, 0, .4); }
+.badge svg { width: 13px; height: 13px; }
+.opp.out { opacity: .45; filter: grayscale(.9); }
+.opp.out .opp-name { text-decoration: line-through; }
+.opp.targetable { cursor: pointer; }
+.opp.targetable .avatar-wrap::after { content: ''; position: absolute; inset: -2px; border-radius: 50%; border: 2px dashed var(--gold-1); animation: spin 8s linear infinite; }
+.opp.targeted .avatar-wrap::after { border-style: solid; border-width: 3px; animation: none; box-shadow: 0 0 0 4px rgba(242, 200, 102, .25), 0 0 18px rgba(242, 200, 102, .6); }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* ───────────── The table (felt mat) ───────────── */
+.table { padding: 0 var(--space-4); min-height: 170px; display: flex; }
+.mat {
+  position: relative; overflow: hidden; flex: 1; border-radius: var(--r-lg); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-3); padding: var(--space-4);
+  background: radial-gradient(90% 80% at 50% 35%, var(--felt), var(--felt-2));
+  box-shadow: inset 0 3px 14px rgba(0, 0, 0, .45), inset 0 0 0 1px rgba(0, 0, 0, .25), 0 1px 0 rgba(255, 255, 255, .1);
+}
+.mat::before { content: ''; position: absolute; inset: 9px; border-radius: calc(var(--r-lg) - 8px); border: 1.5px dashed rgba(246, 235, 210, .28); pointer-events: none; }
+.mat::after { content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; opacity: .35; mix-blend-mode: overlay;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='1.2' numOctaves='2'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 .7 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>"); }
+.pile { position: absolute; left: 22px; top: 22px; width: 46px; height: 64px; }
+.pile .back { position: absolute; width: 100%; height: 100%; }
+.pile .back:nth-child(1) { transform: translate(0, 0) rotate(-3deg); }
+.pile .back:nth-child(2) { transform: translate(2px, -2px) rotate(2deg); }
+.pile .back:nth-child(3) { transform: translate(4px, -4px) rotate(-1deg); }
+.slot { width: clamp(70px, 12dvh, 132px); overflow: hidden; font-size: 12px !important; aspect-ratio: 5 / 7; border-radius: 14px; border: 2px dashed rgba(246, 235, 210, .3); display: grid; place-items: center; text-align: center; padding: 14px; color: rgba(246, 235, 210, .6); font: italic 14px/1.3 var(--serif); }
+.played { width: clamp(84px, 12dvh, 136px); transform: rotate(-2.5deg); filter: drop-shadow(0 12px 14px rgba(0, 0, 0, .45)); }
+.played.land { animation: land .75s cubic-bezier(.2, .9, .3, 1.15) both; }
+@keyframes land { 0% { transform: translateY(190px) rotate(14deg) scale(.7); opacity: 0; } 55% { opacity: 1; } 100% { transform: translateY(0) rotate(-2.5deg) scale(1); } }
+.result { text-align: center; font: italic 16px/1.35 var(--serif); color: var(--fg); min-height: 44px; max-width: 290px; text-wrap: balance; color: #f7ecd6; text-shadow: 0 1px 2px rgba(0, 0, 0, .5); }
+.result.fade { animation: rise .5s .45s both; }
+@keyframes rise { from { opacity: 0; transform: translateY(6px); } }
+.note { position: absolute; right: 14px; top: 16px; max-width: 128px; padding: 8px 10px; border-radius: 4px 4px 10px 4px; background: #f8e7a8; color: #4a3a1a; font: 600 12px/1.3 var(--sans); transform: rotate(3deg); box-shadow: 0 4px 8px rgba(0, 0, 0, .35); animation: rise .4s both; }
+.note small { display: block; font-weight: 500; font-size: 10px; letter-spacing: .8px; text-transform: uppercase; opacity: .65; }
+.tray { position: absolute; left: 12px; right: 12px; bottom: 14px; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; padding: 10px; border-radius: var(--r-md); background: rgba(25, 18, 12, .72); backdrop-filter: blur(6px); animation: rise .25s both; z-index: 2; }
+.tray[hidden] { display: none; }
+.tray p { flex-basis: 100%; margin: 0 0 2px; text-align: center; font: 600 12px var(--sans); letter-spacing: .8px; text-transform: uppercase; color: var(--fg-mute); }
+.chip { padding: 7px 12px; border-radius: 999px; background: var(--paper); color: var(--ink); font: 700 13px var(--serif); box-shadow: 0 2px 0 var(--paper-d), 0 3px 5px rgba(0, 0, 0, .35); transition: transform .1s; }
+.chip:active { transform: translateY(2px); box-shadow: 0 0 0 var(--paper-d); }
+.chip.sel { background: var(--gold-1); box-shadow: 0 2px 0 var(--gold-edge), 0 0 14px rgba(242, 200, 102, .6); }
+
+/* ───────────── Cards ───────────── */
+.card { container-type: inline-size; position: relative; display: block; aspect-ratio: 5 / 7; color: var(--ink); }
+.card-in { position: absolute; inset: 0; padding: 7cqw 8cqw; display: flex; flex-direction: column; border-radius: 9cqw;
+  background: linear-gradient(160deg, #fbf3df, var(--paper) 55%, var(--paper-d));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .8), 0 0 0 1px rgba(90, 60, 30, .3);
+}
+.card-in::after { content: ''; position: absolute; inset: 3.4cqw; border-radius: 6.5cqw; border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); pointer-events: none; }
+.c-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 2cqw; }
+.c-name { font: 700 12.5cqw/1.05 var(--serif); letter-spacing: -.2px; color: var(--ink); padding-top: 1cqw; }
+.c-val { flex: none; width: 17cqw; height: 17cqw; border-radius: 50%; display: grid; place-items: center; background: var(--accent); color: var(--paper); font: 700 10.5cqw var(--serif); box-shadow: inset 0 -2px 0 rgba(0, 0, 0, .2); }
+.c-art { flex: 1; display: grid; place-items: center; min-height: 0; }
+.c-art svg { width: 66cqw; height: 66cqw; color: var(--ink); }
+.c-tag { text-align: center; font: italic 8.4cqw/1.15 var(--serif); color: var(--ink-soft); padding-bottom: 1cqw; }
+.back { display: block; aspect-ratio: 5 / 7; border-radius: 9px; background:
+  radial-gradient(circle at 50% 50%, #f6ebd2 0 9%, transparent 10%),
+  repeating-linear-gradient(45deg, #8a2f35 0 5px, #74262c 5px 10px);
+  box-shadow: inset 0 0 0 3px #f6ebd2, 0 2px 4px rgba(0, 0, 0, .45); }
+
+/* ───────────── Dock: status, hand, action ───────────── */
+.dock { padding: var(--space-3) var(--space-4) calc(var(--space-4) + env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: var(--space-3); }
+.status { display: flex; align-items: center; gap: 10px; min-height: 40px; }
+.status .avatar-wrap { width: 40px; height: 40px; flex: none; }
+.status .avatar { width: 32px; height: 32px; font-size: 15px; }
+.status-text { flex: 1; min-width: 0; font: 600 15px/1.25 var(--serif); }
+.status-text small { display: block; margin-top: 1px; font: 500 12.5px/1.3 var(--sans); color: var(--fg-mute); }
+.status .pips { flex: none; }
+.hand { display: flex; justify-content: center; align-items: flex-end; height: clamp(160px, 26dvh, 215px); padding-top: 22px; }
+.hand-card { width: clamp(112px, 33vw, 134px); margin: 0 -6px; transform-origin: 50% 120%; transition: transform .28s cubic-bezier(.3, 1.4, .5, 1), filter .2s; filter: drop-shadow(0 8px 8px rgba(0, 0, 0, .4)); }
+.hand-card:nth-child(1) { transform: rotate(-4deg); }
+.hand-card:nth-child(2) { transform: rotate(4deg) translateY(2px); }
+.hand-card.sel { transform: translateY(-20px) rotate(0) scale(1.07); z-index: 3; filter: drop-shadow(0 16px 14px rgba(0, 0, 0, .5)) drop-shadow(0 0 12px rgba(242, 200, 102, .55)); }
+.hand-card.dim { filter: brightness(.82) drop-shadow(0 6px 6px rgba(0, 0, 0, .3)); }
+.hand-card[disabled] { cursor: default; }
+.hand.enter .hand-card { animation: deal .5s cubic-bezier(.2, .9, .3, 1.1) both; }
+.hand.enter .hand-card:nth-child(2) { animation-delay: .12s; }
+@keyframes deal { from { transform: translateY(120px) rotate(10deg); opacity: 0; } }
+.primary { width: 100%; height: 54px; border-radius: var(--r-md); font: 700 17px var(--serif); letter-spacing: .3px; color: #3b2a1f;
+  background: linear-gradient(180deg, var(--gold-1), var(--gold-2)); box-shadow: 0 4px 0 var(--gold-edge), 0 8px 14px rgba(0, 0, 0, .35), inset 0 1px 0 rgba(255, 255, 255, .55);
+  transition: transform .08s, box-shadow .08s, opacity .2s; }
+.primary:active:not(:disabled) { transform: translateY(3px); box-shadow: 0 1px 0 var(--gold-edge), 0 3px 6px rgba(0, 0, 0, .35), inset 0 1px 0 rgba(255, 255, 255, .55); }
+.primary:disabled { background: rgba(255, 255, 255, .09); color: var(--fg-mute); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .1); cursor: default; }
+.primary.ghost { background: transparent; color: var(--fg-mute); box-shadow: none; font-weight: 600; }
+
+/* ───────────── Sheets, round splash, result ───────────── */
+.layer { position: absolute; inset: 0; z-index: 10; display: flex; align-items: flex-end; background: rgba(15, 10, 6, .6); animation: fadein .2s both; }
+.layer[hidden] { display: none; }
+@keyframes fadein { from { opacity: 0; } }
+.sheet { width: 100%; max-height: 82%; overflow: auto; background: var(--sheet); color: var(--sheet-ink); border-radius: 26px 26px 0 0; padding: var(--space-3) var(--space-4) calc(var(--space-5) + env(safe-area-inset-bottom)); animation: slideup .32s cubic-bezier(.2, .9, .3, 1) both; box-shadow: 0 -10px 30px rgba(0, 0, 0, .4); }
+@keyframes slideup { from { transform: translateY(100%); } }
+.grab { width: 44px; height: 5px; border-radius: 3px; background: rgba(59, 42, 31, .25); margin: 0 auto var(--space-3); }
+.sheet h2 { margin: 0 0 var(--space-3); font: 700 24px var(--serif); }
+.sheet-head { display: flex; align-items: center; gap: var(--space-2); margin-bottom: var(--space-3); }
+.sheet-head h2 { margin: 0; flex: 1; }
+.back-btn { height: 36px; padding: 0 12px; border-radius: 18px; background: rgba(59, 42, 31, .08); font-weight: 600; font-size: 14px; }
+.menu-item { display: flex; width: 100%; align-items: center; gap: 14px; padding: 14px 8px; border-radius: 12px; text-align: left; font: 600 17px var(--serif); border-bottom: 1px solid rgba(59, 42, 31, .1); }
+.menu-item:last-child { border-bottom: 0; }
+.menu-item:active { background: rgba(59, 42, 31, .07); }
+.menu-item i { width: 34px; height: 34px; flex: none; border-radius: 10px; display: grid; place-items: center; background: rgba(59, 42, 31, .08); font-style: normal; font-size: 17px; }
+.menu-item.danger { color: var(--danger); }
+.row { display: flex; align-items: center; gap: 12px; padding: 10px 4px; border-bottom: 1px solid rgba(59, 42, 31, .1); }
+.row:last-child { border-bottom: 0; }
+.row .avatar { width: 38px; height: 38px; font-size: 17px; }
+.row .grow { flex: 1; font: 600 16px var(--serif); }
+.row .grow small { display: block; font: 500 12px var(--sans); color: var(--ink-soft); }
+.sheet .pip { stroke: var(--ink-soft); }
+.sheet .pip.on { stroke: #7b2d1f; }
+.lede { margin: 0 0 var(--space-3); color: var(--ink-soft); font-size: 14px; }
+.steps { margin: 0; padding-left: 22px; display: grid; gap: 10px; font: 16px/1.4 var(--serif); }
+.swatches { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.swatch { padding: 14px 8px; border-radius: 16px; display: grid; gap: 8px; justify-items: center; font: 600 14px var(--serif); background: rgba(59, 42, 31, .06); box-shadow: inset 0 0 0 2px transparent; }
+.swatch[aria-pressed='true'] { box-shadow: inset 0 0 0 2px var(--ink); }
+.swatch span { width: 54px; height: 54px; border-radius: 50%; background: var(--s); box-shadow: inset 0 -10px 0 var(--s2), 0 3px 6px rgba(0, 0, 0, .25); }
+
+.splash { align-items: center; justify-content: center; background: rgba(15, 10, 6, .35); pointer-events: none; animation: splash 2s both; }
+.splash b { font: 700 46px var(--serif); letter-spacing: -.5px; text-shadow: 0 4px 18px rgba(0, 0, 0, .6); animation: pop 2s both; }
+@keyframes splash { 0%, 70% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes pop { 0% { transform: scale(.6); opacity: 0; } 20% { transform: scale(1.04); opacity: 1; } 30% { transform: scale(1); } }
+
+.result-layer { align-items: center; justify-content: center; padding: var(--space-5); background: rgba(15, 10, 6, .72); }
+.result-card { width: 100%; max-width: 330px; text-align: center; padding: var(--space-5) var(--space-4); border-radius: 22px; background: var(--paper); color: var(--ink); box-shadow: 0 20px 50px rgba(0, 0, 0, .55), inset 0 0 0 1px rgba(90, 60, 30, .25); animation: land2 .6s cubic-bezier(.2, .9, .3, 1.15) both; display: grid; gap: var(--space-3); justify-items: center; }
+@keyframes land2 { from { transform: translateY(40px) scale(.9); opacity: 0; } }
+.result-card h2 { margin: 0; font: 700 30px/1.1 var(--serif); }
+.result-card .avatar { width: 68px; height: 68px; font-size: 30px; }
+.result-card .card { width: 110px; transform: rotate(-3deg); filter: drop-shadow(0 8px 8px rgba(0, 0, 0, .3)); }
+.result-card p { margin: 0; color: var(--ink-soft); font: italic 16px var(--serif); }
+.result-card .pips .pip { width: 18px; height: 18px; }
+.result-card .pip.new { animation: tokenpop .8s .5s both; }
+@keyframes tokenpop { from { transform: scale(0); } 60% { transform: scale(1.5); } }
+
+/* ───────────── Prototype controls (not part of the app) ───────────── */
+.controls { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; align-items: center; font: 12px var(--sans); color: #b9a88f; }
+.controls button { padding: 7px 12px; border-radius: 999px; background: #2a211b; color: #f0e3cc; box-shadow: inset 0 0 0 1px #4a3b30; }
+.controls button:hover { background: #3a2d24; }
+@media (max-width: 460px) { .controls { position: fixed; bottom: 0; left: 0; right: 0; z-index: 30; padding: 8px; flex-wrap: nowrap; justify-content: flex-start; overflow-x: auto; background: rgba(15, 10, 6, .92); } .controls button { flex: none; } .controls span { display: none; } .dock { padding-bottom: 60px; } .sheet { padding-bottom: 84px; } }
+.still *, .still *::before, .still *::after { animation: none !important; transition: none !important; }
+
+@media (max-height: 740px) {
+  .top { padding-top: 8px; padding-bottom: 0; }
+  .icon-btn { width: 40px; height: 40px; }
+  .opps { padding: 4px 12px 8px; }
+  .avatar-wrap { width: 54px; height: 54px; } .avatar { width: 44px; height: 44px; font-size: 18px; }
+  .dock { gap: 6px; padding-top: 8px; }
+  .status { min-height: 34px; } .status-text small { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 12px; }
+  .hand { height: 126px; padding-top: 6px; } .hand-card { width: 90px; } .hand-card.sel { transform: translateY(-8px) scale(1.05); }
+  .primary { height: 48px; }
+  .pile { width: 34px; height: 48px; left: 16px; top: 16px; }
+}
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; } }
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="phone" id="phone" data-theme="">
+    <header class="top">
+      <button class="icon-btn" id="menuBtn" aria-label="Menu"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+      <div class="top-title"><b>Love Letter</b><span>Room 4F2K</span></div>
+      <button class="icon-btn" id="helpBtn" aria-label="How to play"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.6 2.6 0 1 1 3.7 2.4c-.8.4-1.2 1-1.2 1.8M12 17h.01"/></svg></button>
+    </header>
+
+    <section class="opps" id="opps" aria-label="Other players"></section>
+
+    <section class="table">
+      <div class="mat" id="mat"></div>
+    </section>
+
+    <section class="dock">
+      <div class="status" id="status" aria-live="polite"></div>
+      <div class="hand" id="hand" role="group" aria-label="Your hand"></div>
+      <div id="action"></div>
+    </section>
+
+    <div class="layer" id="sheetLayer" hidden></div>
+    <div class="layer splash" id="splash" hidden></div>
+    <div class="layer result-layer" id="resultLayer" hidden></div>
+  </div>
+
+  <div class="controls">
+    <span>Prototype controls:</span>
+    <button data-demo="mine">My turn</button>
+    <button data-demo="theirs">Their turn</button>
+    <button data-demo="win">Round won</button>
+    <button data-demo="lose">Round lost</button>
+    <button data-demo="reset">Restart</button>
+  </div>
+</div>
+
+<script>
+/* ───────────── Static data ───────────── */
+const CARDS = {
+  1: { name: 'Guard',    tag: 'Guess a hand',        color: '#b5533c', need: 'target+guess', text: 'Name a card (not Guard). If the player you choose holds it, they are out.' },
+  2: { name: 'Priest',   tag: 'Peek at a hand',      color: '#3f7f7a', need: 'target',       text: 'Look at another player’s hand.' },
+  3: { name: 'Baron',    tag: 'Compare hands',       color: '#c28a2e', need: 'target',       text: 'Compare hands privately. The lower card is out.' },
+  4: { name: 'Handmaid', tag: 'Safe until next turn', color: '#c4687a', need: '',            text: 'Nobody can choose you until your next turn.' },
+  5: { name: 'Prince',   tag: 'Force a discard',     color: '#7a5a9a', need: 'target',       text: 'Choose any player (even you). They discard and draw again.' },
+  6: { name: 'King',     tag: 'Swap hands',          color: '#3f5e8c', need: 'target',       text: 'Trade hands with another player.' },
+  7: { name: 'Countess', tag: 'Hide behind royals',  color: '#6f8f4e', need: '',            text: 'You must play me if you hold the King or Prince.' },
+  8: { name: 'Princess', tag: 'Never let go',        color: '#a8323e', need: '',            text: 'If you discard me, you are out.' },
+};
+
+const ART = {
+  1: `<path d="M15 54 L43 11"/><path d="M44 6 L49 14 L40 14 Z" fill="var(--accent)" stroke="none"/><path d="M24 20 H48 V34 C48 44 42 51 36 54 C30 51 24 44 24 34 Z" fill="var(--accent)" fill-opacity=".3"/><path d="M31 35 L35 40 L42 31"/>`,
+  2: `<path d="M5 32 C15 17 49 17 59 32 C49 47 15 47 5 32 Z" fill="var(--accent)" fill-opacity=".3"/><circle cx="32" cy="32" r="9" fill="var(--accent)" stroke="none"/><circle cx="35" cy="29" r="2.8" fill="#f6ebd2" stroke="none"/><path d="M32 12 V7 M18 16 L15 12 M46 16 L49 12"/>`,
+  3: `<path d="M32 10 V52"/><path d="M14 18 H50"/><path d="M14 18 L6 36 H22 Z" fill="var(--accent)" fill-opacity=".3"/><path d="M50 18 L42 36 H58 Z" fill="var(--accent)" fill-opacity=".3"/><path d="M22 52 H42"/>`,
+  4: `<path d="M32 54 C20 45 8 34 8 21 C8 13 14 8 21 8 C26 8 30 11 32 15 C34 11 38 8 43 8 C50 8 56 13 56 21 C56 34 44 45 32 54 Z" fill="var(--accent)" fill-opacity=".3"/><path d="M19 20 C20 16 24 14 28 15"/>`,
+  5: `<path d="M14 42 L12 22 L24 31 L32 18 L40 31 L52 22 L50 42 Z" fill="var(--accent)" fill-opacity=".3"/><path d="M14 50 H50"/><circle cx="32" cy="10" r="3" fill="var(--accent)" stroke="none"/>`,
+  6: `<path d="M12 44 L10 24 L23 34 L32 18 L41 34 L54 24 L52 44 Z" fill="var(--accent)" fill-opacity=".3"/><path d="M32 18 V7 M27 11 H37"/><path d="M12 52 H52"/>`,
+  7: `<path d="M32 54 L10 26 C18 14 46 14 54 26 Z" fill="var(--accent)" fill-opacity=".3"/><path d="M32 54 L10 26 M32 54 L54 26 M32 54 L21 18 M32 54 L32 14 M32 54 L43 18"/><circle cx="32" cy="55" r="3.2" fill="var(--accent)" stroke="none"/>`,
+  8: `<path d="M16 14 H48 L59 30 L32 57 L5 30 Z" fill="var(--accent)" fill-opacity=".3"/><path d="M5 30 H59"/><path d="M16 14 L24 30 L32 57 L40 30 L48 14"/><path d="M24 30 L32 14 L40 30"/>`,
+};
+const HEART = `<svg class="pip %s" viewBox="0 0 24 24"><path d="M12 21C5 15.5 2 12 2 8.5 2 5.5 4.3 3.5 7 3.5c2 0 3.8 1.1 5 3 1.2-1.9 3-3 5-3 2.7 0 5 2 5 5 0 3.5-3 7-10 12.5z"/></svg>`;
+const SHIELD = `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2 4 5v6c0 5 3.4 8.800 8 11 4.600-2.200 8-6 8-11V5z"/></svg>`;
+const TOKEN_TARGET = 4;
+const TURN_SECONDS = 60;
+
+const cardHTML = (v) => `<span class="card" style="--accent:${CARDS[v].color}"><span class="card-in">
+  <span class="c-top"><span class="c-name">${CARDS[v].name}</span><span class="c-val">${v}</span></span>
+  <span class="c-art"><svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ART[v]}</svg></span>
+  <span class="c-tag">${CARDS[v].tag}</span></span></span>`;
+const pipsHTML = (n, extraNewIdx = -1) => Array.from({ length: TOKEN_TARGET }, (_, i) => HEART.replace('%s', (i < n ? 'on' : '') + (i === extraNewIdx ? ' new' : ''))).join('');
+const $ = (id) => document.getElementById(id);
+
+/* ───────────── State ───────────── */
+let S;
+function freshState(turn = 'me') {
+  return {
+    round: 2,
+    players: [
+      { id: 'me',    name: 'Maya',  tok: 1, color: '#b5533c' },
+      { id: 'theo',  name: 'Theo',  tok: 2, color: '#3f7f7a' },
+      { id: 'priya', name: 'Priya', tok: 0, color: '#7a5a9a' },
+      { id: 'sam',   name: 'Sam',   tok: 1, color: '#c28a2e' },
+    ],
+    hands: { me: [1, 3], theo: [2], priya: [5], sam: [4] },
+    deck: [7, 6, 2, 4, 1, 5],
+    prot: new Set(), out: new Set(),
+    turn, turnStart: Date.now() - 19000,
+    sel: null, target: null, guess: null,
+    last: null, note: null, over: false, busy: false, timers: [], script: 0,
+  };
+}
+const P = (id) => S.players.find((p) => p.id === id);
+const alive = () => S.players.filter((p) => !S.out.has(p.id));
+const invalid = (id) => S.out.has(id) || S.prot.has(id);
+
+/* ───────────── Rendering ───────────── */
+function ringHTML() {
+  const elapsed = Math.min((Date.now() - S.turnStart) / 1000, TURN_SECONDS);
+  return `<svg class="ring" viewBox="0 0 64 64" aria-hidden="true"><circle class="track" cx="32" cy="32" r="30"/><circle class="bar" cx="32" cy="32" r="30" style="--dur:${TURN_SECONDS}s;--delay:-${elapsed}s"/></svg>`;
+}
+function renderOpps() {
+  $('opps').innerHTML = S.players.filter((p) => p.id !== 'me').map((p) => `
+    <button class="opp${S.turn === p.id ? ' turn' : ''}${S.out.has(p.id) ? ' out' : ''}" data-id="${p.id}" aria-label="${p.name}${S.out.has(p.id) ? ', out' : ''}${S.prot.has(p.id) ? ', protected' : ''}${S.turn === p.id ? ', their turn' : ''}">
+      <span class="avatar-wrap">${S.turn === p.id ? ringHTML() : ''}<span class="avatar" style="--c:${p.color}">${p.name[0]}</span>${S.prot.has(p.id) ? `<span class="badge" title="Protected">${SHIELD}</span>` : ''}</span>
+      <span class="opp-name">${p.name}</span>
+      <span class="pips" aria-label="${p.tok} of ${TOKEN_TARGET} tokens">${pipsHTML(p.tok)}</span>
+    </button>`).join('');
+  syncTargets();
+}
+function renderMat(animate = false) {
+  const l = S.last;
+  $('mat').innerHTML = `
+    <div class="pile" aria-hidden="true"><span class="back"></span><span class="back"></span><span class="back"></span></div>
+    ${S.note ? `<div class="note"><small>Only you see</small>${S.note}</div>` : ''}
+    ${l ? `<div class="played${animate ? ' land' : ''}" aria-hidden="true">${cardHTML(l.card)}</div>
+           <p class="result${animate ? ' fade' : ''}" aria-live="polite">${l.text}</p>`
+        : `<div class="slot">Cards played this round land here</div><p class="result"></p>`}
+    <div class="tray" id="tray" hidden></div>`;
+  syncTray();
+}
+function renderHand(enter = false) {
+  const h = S.hands.me;
+  const mine = S.turn === 'me' && !S.out.has('me') && !S.over && !S.busy;
+  $('hand').className = 'hand' + (enter ? ' enter' : '');
+  $('hand').innerHTML = S.out.has('me') ? '' : h.map((v, i) =>
+    `<button class="hand-card" data-i="${i}" ${mine ? '' : 'disabled'} aria-pressed="false" aria-label="${CARDS[v].name}, value ${v}">${cardHTML(v)}</button>`).join('');
+  syncHand();
+}
+function renderStatus() {
+  const me = P('me');
+  let main, sub = '';
+  if (S.out.has('me')) { main = 'You are out this round'; sub = 'Watch the rest of the round play out.'; }
+  else if (S.busy) { main = 'Nicely played'; sub = 'The next player is up in a moment.'; }
+  else if (S.sel != null) {
+    const v = S.hands.me[S.sel], c = CARDS[v];
+    main = `${c.name} · ${c.tag.toLowerCase()}`; sub = c.text;
+  } else if (S.turn === 'me') { main = 'Your turn'; sub = 'Tap a card to look at it.'; }
+  else { main = `${P(S.turn).name} is thinking…`; sub = 'Hold tight. Your hand is safe.'; }
+  const myTurn = S.turn === 'me' && S.sel == null && !S.over && !S.busy;
+  $('status').innerHTML = `
+    <span class="avatar-wrap">${myTurn ? ringHTML() : ''}<span class="avatar" style="--c:${me.color}">${me.name[0]}</span></span>
+    <span class="status-text">${main}<small>${sub}</small></span>
+    <span class="pips" aria-label="${me.tok} of ${TOKEN_TARGET} tokens">${pipsHTML(me.tok)}</span>`;
+}
+function need() { return S.sel == null ? '' : CARDS[S.hands.me[S.sel]].need; }
+function validTargets() {
+  const _v = S.hands.me[S.sel];
+  return S.players.filter((p) => !invalid(p.id) && p.id !== 'me');
+}
+function renderAction() {
+  const a = $('action');
+  let label = 'Pick a card', ok = false;
+  if (S.over || S.out.has('me')) { a.innerHTML = ''; return; }
+  if (S.busy) { a.innerHTML = `<button class="primary" disabled>Played</button>`; return; }
+  if (S.turn !== 'me') { a.innerHTML = `<button class="primary" disabled>Waiting for ${P(S.turn).name}</button>`; return; }
+  if (S.sel != null) {
+    const v = S.hands.me[S.sel], n = need(), c = CARDS[v];
+    const noTargets = n && validTargets().length === 0;
+    if (noTargets) { label = `Play ${c.name} (no effect)`; ok = true; }
+    else if (n.includes('target') && !S.target) label = 'Choose a player';
+    else if (n.includes('guess') && !S.guess) label = 'Name a card';
+    else { label = `Play ${c.name}`; ok = true; }
+  }
+  a.innerHTML = `<button class="primary" id="playBtn" ${ok ? '' : 'disabled'}>${label}</button>`;
+}
+/* cheap updates that must not rebuild DOM (keeps transitions alive) */
+function syncHand() {
+  document.querySelectorAll('.hand-card').forEach((el) => {
+    const i = +el.dataset.i;
+    el.classList.toggle('sel', S.sel === i);
+    el.classList.toggle('dim', S.sel != null && S.sel !== i);
+    el.setAttribute('aria-pressed', S.sel === i);
+  });
+}
+function syncTargets() {
+  const targeting = S.sel != null && need().includes('target') && !S.over;
+  const ok = new Set(targeting ? validTargets().map((p) => p.id) : []);
+  document.querySelectorAll('.opp').forEach((el) => {
+    el.classList.toggle('targetable', ok.has(el.dataset.id));
+    el.classList.toggle('targeted', targeting && S.target === el.dataset.id);
+  });
+}
+function syncTray() {
+  const t = $('tray'); if (!t) return;
+  const show = S.sel != null && need().includes('guess') && S.target && !S.over;
+  t.hidden = !show;
+  if (show) t.innerHTML = `<p>Name a card</p>` + [2, 3, 4, 5, 6, 7, 8].map((v) =>
+    `<button class="chip${S.guess === v ? ' sel' : ''}" data-g="${v}">${CARDS[v].name}</button>`).join('');
+}
+function refresh() { renderStatus(); renderAction(); syncHand(); syncTargets(); syncTray(); }
+
+/* ───────────── Interaction ───────────── */
+$('hand').addEventListener('click', (e) => {
+  const b = e.target.closest('.hand-card'); if (!b || b.disabled) return;
+  const i = +b.dataset.i;
+  S.sel = S.sel === i ? null : i; S.target = null; S.guess = null;
+  if (navigator.vibrate) navigator.vibrate(8);
+  refresh();
+});
+$('opps').addEventListener('click', (e) => {
+  const b = e.target.closest('.opp'); if (!b) return;
+  if (b.classList.contains('targetable')) { S.target = b.dataset.id; S.guess = null; refresh(); }
+  else openSheet('scores');
+});
+$('mat').addEventListener('click', (e) => {
+  const c = e.target.closest('[data-g]'); if (c) { S.guess = +c.dataset.g; refresh(); }
+});
+$('action').addEventListener('click', (e) => { if (e.target.closest('#playBtn')) playMine(); });
+
+function nm(id) { return id === 'me' ? 'You' : P(id).name; }
+function playMine() {
+  const v = S.hands.me[S.sel], rest = S.hands.me.filter((_, i) => i !== S.sel);
+  const t = S.target, g = S.guess, tn = t && P(t).name, n = need();
+  let text = `You played the ${CARDS[v].name}.`; S.note = null;
+  const noTargets = n && validTargets().length === 0;
+  if (noTargets) text = `You played the ${CARDS[v].name}, but nobody can be chosen. No effect.`;
+  else if (v === 1) {
+    if (S.hands[t][0] === g) { S.out.add(t); text = `You guessed ${tn} holds the ${CARDS[g].name}. Right! ${tn} is out.`; }
+    else text = `You guessed ${tn} holds the ${CARDS[g].name}. Not this time.`;
+  } else if (v === 2) { text = `You looked at ${tn}’s hand.`; S.note = `${tn} holds the ${CARDS[S.hands[t][0]].name} (${S.hands[t][0]}).`; }
+  else if (v === 3) {
+    const a = rest[0], b = S.hands[t][0];
+    if (a === b) text = `You and ${tn} tied. Nobody is out.`;
+    else if (a > b) { S.out.add(t); text = `Your ${CARDS[a].name} beat ${tn}’s ${CARDS[b].name}. ${tn} is out.`; }
+    else { S.out.add('me'); text = `${tn}’s ${CARDS[b].name} beat your ${CARDS[a].name}. You are out.`; }
+  } else if (v === 4) { S.prot.add('me'); text = 'You are protected until your next turn.'; }
+  else if (v === 5) { const d = S.hands[t][0]; text = `${t === 'me' ? 'You' : tn} discarded the ${CARDS[d].name} and drew a new card.`; if (d === 8) S.out.add(t); }
+  else if (v === 6) { const tmp = S.hands[t][0]; S.hands[t] = [rest[0]]; rest[0] = tmp; text = `You swapped hands with ${tn}.`; S.note = `You now hold the ${CARDS[tmp].name} (${tmp}).`; }
+  else if (v === 8) { S.out.add('me'); text = 'You discarded the Princess. You are out.'; }
+  else if (v === 7) text = 'You played the Countess.';
+  S.hands.me = rest; S.last = { card: v, text }; S.busy = true;
+  S.sel = S.target = S.guess = null;
+  if (navigator.vibrate) navigator.vibrate(14);
+  renderMat(true); renderHand(); renderOpps(); refresh();
+  if (checkEnd()) return;
+  later(() => advance(), 2300);
+}
+function nextAlive(from) {
+  const ids = S.players.map((p) => p.id); let i = ids.indexOf(from);
+  for (let k = 0; k < ids.length; k++) { i = (i + 1) % ids.length; if (!S.out.has(ids[i])) return ids[i]; }
+}
+function setTurn(id) { S.busy = false; S.turn = id; S.turnStart = Date.now(); if (id !== 'me') S.prot.delete(id); }
+function advance() {
+  const id = nextAlive(S.turn);
+  setTurn(id);
+  if (id === 'me') {
+    S.prot.delete('me'); S.hands.me.push(S.deck.length ? S.deck.shift() : 2);
+    renderOpps(); renderHand(true); refresh();
+    if (navigator.vibrate) navigator.vibrate([120, 80, 120]);
+  } else { renderOpps(); renderHand(); refresh(); later(() => theirPlay(id), 2600); }
+}
+function theirPlay(id) {
+  if (S.over || S.turn !== id) return;
+  const me = P('me'), targets = S.players.filter((p) => p.id !== id && !invalid(p.id));
+  let card, text; const name = P(id).name;
+  const pick = [4, 2, 1][S.script++ % 3];
+  if (pick === 1 && targets.length) {
+    const t = targets[Math.floor(Math.random() * targets.length)], g = [2, 3, 4, 5, 6, 7, 8][Math.floor(Math.random() * 7)];
+    card = 1;
+    if (S.hands[t.id][0] === g) { S.out.add(t.id); text = `${name} guessed ${t.id === 'me' ? 'you hold' : t.name + ' holds'} the ${CARDS[g].name}. Right! ${t.id === 'me' ? 'You are' : t.name + ' is'} out.`; }
+    else text = `${name} guessed ${t.id === 'me' ? 'you hold' : t.name + ' holds'} the ${CARDS[g].name}. Wrong.`;
+  } else if (pick === 2 && targets.length) {
+    const t = targets[0]; card = 2; text = `${name} looked at ${t.id === 'me' ? 'your' : t.name + '’s'} hand.`;
+  } else { card = 4; S.prot.add(id); text = `${name} is protected until their next turn.`; }
+  S.last = { card, text }; S.note = null;
+  renderMat(true); renderOpps(); refresh();
+  if (checkEnd()) return;
+  later(() => advance(), 2400);
+}
+function checkEnd() {
+  if (alive().length <= 1) { later(() => showResult(alive()[0].id), 1900); S.over = true; refresh(); return true; }
+  return false;
+}
+function later(fn, ms) { S.timers.push(setTimeout(fn, ms)); }
+
+/* ───────────── Sheets ───────────── */
+const layer = $('sheetLayer');
+let sheetName = null;
+function openSheet(name) {
+  sheetName = name; layer.hidden = false;
+  const body = {
+    menu: () => `<h2>Table menu</h2>
+      <button class="menu-item" data-open="players"><i>👥</i>Players</button>
+      <button class="menu-item" data-open="scores"><i>♥</i>Scores</button>
+      <button class="menu-item" data-open="rules"><i>📖</i>How to play</button>
+      <button class="menu-item" data-open="theme"><i>🎨</i>Theme</button>
+      <button class="menu-item danger" data-close><i>↩</i>Leave room</button>`,
+    players: () => head('Players') + S.players.map((p) => `<div class="row"><span class="avatar" style="--c:${p.color}">${p.name[0]}</span><span class="grow">${p.name}${p.id === 'me' ? ' (you)' : ''}<small>${p.id === 'theo' ? 'Host' : S.out.has(p.id) ? 'Out this round' : 'Playing'}</small></span></div>`).join(''),
+    scores: () => head('Scores') + `<p class="lede">Round ${S.round}. First to ${TOKEN_TARGET} tokens wins the match.</p>` +
+      S.players.slice().sort((a, b) => b.tok - a.tok).map((p) => `<div class="row"><span class="avatar" style="--c:${p.color}">${p.name[0]}</span><span class="grow">${p.name}${p.id === 'me' ? ' (you)' : ''}</span><span class="pips">${pipsHTML(p.tok)}</span></div>`).join(''),
+    rules: () => head('How to play') + `<ol class="steps"><li>On your turn you draw a card, so you hold two.</li><li>Play one and do what it says. Keep the other secret.</li><li>If you are the last one standing, or hold the highest card when the deck runs out, you win the round.</li><li>Win a round to earn a heart token. Collect ${TOKEN_TARGET} to win the match.</li></ol>`,
+    theme: () => head('Theme') + `<div class="swatches">${[['', 'Walnut', '#3b271b', '#3a5a45'], ['parchment', 'Parchment', '#ecdfc3', '#7f9b6b'], ['evening', 'Evening', '#2b2541', '#405073']].map(([k, n, a, b]) =>
+      `<button class="swatch" data-theme="${k}" aria-pressed="${$('phone').dataset.theme === k}"><span style="--s:${a};--s2:${b}"></span>${n}</button>`).join('')}</div>`,
+  };
+  const head = (t) => `<div class="sheet-head"><button class="back-btn" data-open="menu">‹ Menu</button><h2>${t}</h2></div>`;
+  layer.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-label="${name}" tabindex="-1"><div class="grab"></div>${body[name]()}</div>`;
+  layer.querySelector('.sheet').focus({ preventScroll: true });
+}
+function closeSheet() { layer.hidden = true; layer.innerHTML = ''; sheetName = null; $('menuBtn').focus(); }
+layer.addEventListener('click', (e) => {
+  if (e.target === layer || e.target.closest('[data-close]')) return closeSheet();
+  const o = e.target.closest('[data-open]'); if (o) return openSheet(o.dataset.open);
+  const t = e.target.closest('[data-theme]'); if (t) { $('phone').dataset.theme = t.dataset.theme; openSheet('theme'); }
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && sheetName) closeSheet(); });
+$('menuBtn').onclick = () => openSheet('menu');
+$('helpBtn').onclick = () => openSheet('rules');
+
+/* ───────────── Round start / result ───────────── */
+function splash() {
+  if (document.documentElement.classList.contains('still')) return;
+  const s = $('splash'); s.hidden = false; s.innerHTML = `<b>Round ${S.round}</b>`;
+  s.style.animation = 'none'; void s.offsetWidth; s.style.animation = '';
+  later(() => { s.hidden = true; }, 2000);
+}
+function showResult(winnerId) {
+  const w = P(winnerId), r = $('resultLayer'), mine = winnerId === 'me';
+  const prev = w.tok; w.tok = Math.min(TOKEN_TARGET, w.tok + 1);
+  r.hidden = false;
+  r.innerHTML = `<div class="result-card" role="dialog" aria-modal="true" aria-label="Round result">
+    <h2>${mine ? 'You won the round!' : `${w.name} won the round`}</h2>
+    <span class="avatar" style="--c:${w.color}">${w.name[0]}</span>
+    <div style="width:110px">${cardHTML(S.hands[winnerId][0] || 8)}</div>
+    <p>${mine ? 'A heart token for you.' : `${w.name} takes a heart token.`}</p>
+    <span class="pips">${pipsHTML(w.tok, prev)}</span>
+    <button class="primary" id="nextRound">Next round</button>
+    <button class="primary ghost" data-demo="reset">Back to table</button></div>`;
+  renderOpps(); renderStatus();
+}
+$('resultLayer').addEventListener('click', (e) => {
+  if (e.target.closest('#nextRound')) startRound();
+});
+
+/* ───────────── Demo controls ───────────── */
+function clearTimers() { S && S.timers.forEach(clearTimeout); }
+function startRound(turn = 'me') {
+  clearTimers(); const keepTok = S ? S.players.map((p) => p.tok) : null;
+  const round = S ? S.round + 1 : 2;
+  S = freshState(turn);
+  if (keepTok) { S.players.forEach((p, i) => (p.tok = keepTok[i])); S.round = round; }
+  S.turnStart = Date.now() - (turn === 'me' ? 19000 : 7000);
+  $('resultLayer').hidden = true; closeIfOpen();
+  renderOpps(); renderMat(); renderHand(true); refresh(); splash();
+  if (turn !== 'me') later(() => theirPlay(turn), 3200);
+}
+function closeIfOpen() { layer.hidden = true; layer.innerHTML = ''; sheetName = null; }
+function reset(turn) { clearTimers(); S = null; startRound(turn); }
+document.addEventListener('click', (e) => {
+  const d = e.target.closest('[data-demo]'); if (!d) return;
+  const k = d.dataset.demo;
+  if (k === 'mine' || k === 'reset') reset('me');
+  if (k === 'theirs') reset('theo');
+  if (k === 'win' || k === 'lose') {
+    reset('me'); S.over = true; refresh();
+    const winner = k === 'win' ? 'me' : 'priya';
+    S.hands[winner] = [k === 'win' ? 7 : 8]; S.players.forEach((p) => { if (p.id !== winner) S.out.add(p.id); });
+    later(() => showResult(winner), 2200);
+  }
+});
+
+reset('me');
+/* screenshot helper: open the file with #still,sel,target,guess,played,sheet=menu */
+(function () {
+  const h = location.hash; if (!h) return;
+  if (h.includes('still')) { document.documentElement.classList.add('still'); $('splash').hidden = true; }
+  if (h.includes('sel')) { S.sel = 0; }
+  if (h.includes('target')) { S.sel = 0; S.target = 'theo'; }
+  if (h.includes('guess')) { S.sel = 0; S.target = 'theo'; S.guess = 2; }
+  if (h.includes('played')) { S.sel = 0; S.target = 'theo'; S.guess = 5; renderHand(); refresh(); playMine(); }
+  const m = h.match(/sheet=(\w+)/); if (m) openSheet(m[1]);
+  if (h.includes('theirs')) reset('theo');
+  if (h.includes('result')) { S.over = true; showResult('me'); }
+  if (h.includes('win')) { document.querySelector('[data-demo=win]').click(); setTimeout(() => {}, 0); }
+  refresh();
+})();
+</script>
+</body>
+</html>

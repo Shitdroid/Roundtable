@@ -1,11 +1,13 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { LlCardInfo, LlLastPlayView, LoveLetterView, PlayerView } from './protocol'
-import ResultOverlay from './ResultOverlay'
+import { CARD_TAGS, CardBack, CardFace } from './LoveLetterCards'
+import { Avatar, Pips, ResultSheet, Sheet, TimerRing, Opps } from './TableShell'
 import WhatNow from './WhatNow'
 
 // The server's Love Letter turn is 60 seconds (RoomHub.DEFAULT_TURN_MILLIS).
 // The view sends only the seconds left, so the ring uses this fixed total.
 const LL_TURN_SECONDS = 60
+const GUESS_FALLBACK = [2, 3, 4, 5, 6, 7, 8]
 
 interface Props {
   view: LoveLetterView
@@ -14,6 +16,7 @@ interface Props {
   onPlay: (cardValue: number, targetSeatId?: string, guess?: number) => void
   youAreHost?: boolean
   onHowToPlay?: () => void
+  onOpenScores?: () => void
   onNextRound?: () => void
   onNewMatch?: () => void
 }
@@ -23,133 +26,11 @@ function cardInfo(catalog: LlCardInfo[], value: number | null | undefined): LlCa
   return catalog.find((card) => card.value === value)
 }
 
-/** Flat art for each Love Letter card. Colors follow the theme accent. */
-function CardArt({ value }: { value: number }) {
-  const common = {
-    viewBox: '0 0 64 64',
-    className: 'card-art',
-    'aria-hidden': true,
-    fill: 'none',
-    stroke: 'currentColor',
-    strokeWidth: 3,
-    strokeLinecap: 'round' as const,
-    strokeLinejoin: 'round' as const,
-  }
-  const soft = { fill: 'var(--accent)', fillOpacity: 0.24 }
-  const solid = { fill: 'var(--accent)' }
-  switch (value) {
-    case 1:
-      // Guard: shield and spear.
-      return (
-        <svg {...common}>
-          <path d="M15 54 L43 11" />
-          <path d="M44 6 L49 14 L40 14 Z" {...solid} stroke="none" />
-          <path d="M24 20 H48 V34 C48 44 42 51 36 54 C30 51 24 44 24 34 Z" {...soft} />
-          <path d="M31 35 L35 40 L42 31" />
-        </svg>
-      )
-    case 2:
-      // Priest: eye.
-      return (
-        <svg {...common}>
-          <path d="M5 32 C15 17 49 17 59 32 C49 47 15 47 5 32 Z" {...soft} />
-          <circle cx="32" cy="32" r="9" {...solid} stroke="none" />
-          <circle cx="35" cy="29" r="2.8" fill="var(--card)" stroke="none" />
-          <path d="M32 12 V7 M18 16 L15 12 M46 16 L49 12" />
-        </svg>
-      )
-    case 3:
-      // Baron: balance scales.
-      return (
-        <svg {...common}>
-          <path d="M32 10 V52" />
-          <path d="M14 18 H50" />
-          <path d="M14 18 L6 36 H22 Z" {...soft} />
-          <path d="M50 18 L42 36 H58 Z" {...soft} />
-          <path d="M22 52 H42" />
-        </svg>
-      )
-    case 4:
-      // Handmaid: heart.
-      return (
-        <svg {...common}>
-          <path d="M32 54 C20 45 8 34 8 21 C8 13 14 8 21 8 C26 8 30 11 32 15 C34 11 38 8 43 8 C50 8 56 13 56 21 C56 34 44 45 32 54 Z" {...soft} />
-          <path d="M19 20 C20 16 24 14 28 15" />
-          <circle cx="32" cy="7" r="2.6" {...solid} stroke="none" />
-        </svg>
-      )
-    case 5:
-      // Prince: small coronet.
-      return (
-        <svg {...common}>
-          <path d="M14 42 L12 22 L24 31 L32 18 L40 31 L52 22 L50 42 Z" {...soft} />
-          <path d="M14 50 H50" />
-          <circle cx="32" cy="10" r="3" {...solid} stroke="none" />
-        </svg>
-      )
-    case 6:
-      // King: tall crown with a cross.
-      return (
-        <svg {...common}>
-          <path d="M12 44 L10 24 L23 34 L32 18 L41 34 L54 24 L52 44 Z" {...soft} />
-          <path d="M32 18 V7 M27 11 H37" />
-          <path d="M12 52 H52" />
-        </svg>
-      )
-    case 7:
-      // Countess: folding fan.
-      return (
-        <svg {...common}>
-          <path d="M32 54 L10 26 C18 14 46 14 54 26 Z" {...soft} />
-          <path d="M32 54 L10 26" />
-          <path d="M32 54 L54 26" />
-          <path d="M32 54 L21 18" />
-          <path d="M32 54 L32 14" />
-          <path d="M32 54 L43 18" />
-          <circle cx="32" cy="55" r="3.2" {...solid} stroke="none" />
-        </svg>
-      )
-    default:
-      // Princess: gem.
-      return (
-        <svg {...common}>
-          <path d="M16 14 H48 L59 30 L32 57 L5 30 Z" {...soft} />
-          <path d="M5 30 H59" />
-          <path d="M16 14 L24 30 L32 57 L40 30 L48 14" />
-          <path d="M24 30 L32 14 L40 30" />
-        </svg>
-      )
-  }
-}
-
-/** One short reminder line for each card, shown on the card face. */
-const CARD_REMINDER: Record<number, string> = {
-  1: 'Guess another player’s card',
-  2: 'See another player’s card',
-  3: 'Compare hands. Lower card is out',
-  4: 'Protected until your next turn',
-  5: 'Target discards, then draws again',
-  6: 'Trade hands with another player',
-  7: 'Play if you hold King or Prince',
-  8: 'If you play or discard her, you are out',
-}
-
-/** One card face: value corner, art in the center, name banner and short reminder at the bottom. */
-function CardFace({ value, name }: { value: number; name: string }) {
-  const reminder = CARD_REMINDER[value]
-  return (
-    <span className="ll-face">
-      <span className="ll-corner" aria-hidden="true">
-        {value}
-      </span>
-      <span className="ll-art">
-        <CardArt value={value} />
-      </span>
-      <span className="ll-name">{name}</span>
-      {reminder ? <span className="ll-hint">{reminder}</span> : null}
-    </span>
-  )
-}
+const ShieldIcon = (
+  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <path d="M12 2 4 5v6c0 5 3.4 8.8 8 11 4.6-2.2 8-6 8-11V5z" />
+  </svg>
+)
 
 export default function LoveLetterGame({
   view,
@@ -158,6 +39,7 @@ export default function LoveLetterGame({
   onPlay,
   youAreHost = false,
   onHowToPlay,
+  onOpenScores,
   onNextRound,
   onNewMatch,
 }: Props) {
@@ -165,6 +47,9 @@ export default function LoveLetterGame({
   const [target, setTarget] = useState<string | null>(null)
   const [guess, setGuess] = useState<number | null>(null)
   const [secondsLeft, setSecondsLeft] = useState<number | null>(view.turnSecondsLeft ?? null)
+  const [tableSheet, setTableSheet] = useState(false)
+  const [splashRound, setSplashRound] = useState<number | null>(null)
+  const splashedRef = useRef<number | null>(null)
 
   const handKey = view.hand.join(',')
   useEffect(() => {
@@ -182,6 +67,19 @@ export default function LoveLetterGame({
     }, 1000)
     return () => window.clearInterval(timer)
   }, [view.phase, view.roundNumber, view.turnSeatId, view.turnSecondsLeft])
+
+  // "Round N" splash when a fresh round begins (nothing played yet). Not on a mid-round reload.
+  useEffect(() => {
+    if (view.phase !== 'PLAYING' || view.lastPlay || view.discardPile.length > 0) return
+    if (splashedRef.current === view.roundNumber) return
+    splashedRef.current = view.roundNumber
+    setSplashRound(view.roundNumber)
+  }, [view.phase, view.roundNumber, view.lastPlay, view.discardPile.length])
+  useEffect(() => {
+    if (splashRound == null) return
+    const timer = window.setTimeout(() => setSplashRound(null), 1900)
+    return () => window.clearTimeout(timer)
+  }, [splashRound])
 
   const catalog = view.cardCatalog ?? []
   const nameOf = (id: string | null | undefined): string => {
@@ -226,7 +124,9 @@ export default function LoveLetterGame({
   const noTargetAvailable = needsTarget && validTargets.length === 0
   const targetOk = !needsTarget || noTargetAvailable || (target != null && validTargets.includes(target))
   const guessOk = !needsGuess || noTargetAvailable || guess != null
-  const canSubmit = activeCard != null && targetOk && guessOk
+  const canSubmit = myTurn && activeCard != null && targetOk && guessOk
+  // Tapping an avatar picks the target, but only while a card that needs one is lifted on my turn.
+  const picking = myTurn && activeCard != null && needsTarget && !noTargetAvailable
 
   function clearSelection() {
     setSelectedCard(null)
@@ -243,6 +143,7 @@ export default function LoveLetterGame({
     setSelectedCard(value)
     setTarget(null)
     setGuess(null)
+    if (typeof navigator.vibrate === 'function') navigator.vibrate(8)
   }
 
   function submitPlay() {
@@ -267,315 +168,349 @@ export default function LoveLetterGame({
         view.lastPlay.eliminatedSeatId ?? '',
       ].join(':')
     : 'none'
-  const showTable = view.phase !== 'LOBBY' && (view.phase === 'PLAYING' || view.lastPlay != null)
 
-  let whatPhase = 'Lobby'
-  let whatLine = 'Waiting for the host to start a match.'
-  if (view.phase === 'PLAYING') {
-    whatPhase = `Round ${view.roundNumber}`
-    if (myTurn) {
-      whatLine =
-        secondsLeft != null && secondsLeft <= 10
-          ? 'Time is almost up. At 0 a random legal move is played.'
-          : 'Your turn. Tap a card to read it and play it.'
-    } else if (inRound) {
-      whatLine = `Waiting for ${nameOf(view.turnSeatId)}.`
-    } else {
-      whatLine = `Watching ${nameOf(view.turnSeatId)} play.`
-    }
-  } else if (view.phase === 'ROUND_OVER') {
-    whatPhase = `Round ${view.roundNumber} over`
-    whatLine = 'Waiting for the host to start the next round.'
-  } else if (view.phase === 'MATCH_OVER') {
-    whatPhase = 'Match over'
-    whatLine = 'Waiting for the host to start a new match.'
+  if (view.phase === 'LOBBY') {
+    return (
+      <section className="game love-letter">
+        <div className="game-head">
+          <h3>Love Letter</h3>
+          {onHowToPlay ? (
+            <button type="button" className="small-btn" onClick={onHowToPlay}>
+              How to play
+            </button>
+          ) : null}
+        </div>
+        <WhatNow phase="Lobby" line="Waiting for the host to start a match." />
+        <p className="small">2 to 4 players take part. Extra guests watch.</p>
+      </section>
+    )
   }
 
+  const isPlaying = view.phase === 'PLAYING'
   const isResult = view.phase === 'ROUND_OVER' || view.phase === 'MATCH_OVER'
-  const matchWinner =
-    view.phase === 'MATCH_OVER' && view.matchWinnerSeatId ? nameOf(view.matchWinnerSeatId) : null
-  const roundWinners = view.roundWinnerSeatIds.map(nameOf)
-  const resultTitle = matchWinner
-    ? `${matchWinner} wins the match!`
+  const others = view.activeSeatIds.filter((id) => id !== seatId)
+  const tokensOf = (id: string) => view.tokens[id] ?? 0
+  const guessValues = (catalog.length > 0 ? catalog.map((card) => card.value) : GUESS_FALLBACK).filter(
+    (value) => value !== 1,
+  )
+
+  // Status line under the table: one sentence on what is happening, one on what to do.
+  let statusMain: string
+  let statusSub: string
+  if (!inRound) {
+    statusMain = isPlaying ? `Watching ${nameOf(view.turnSeatId)} play` : 'Watching this match'
+    statusSub = 'You can join when the host starts a new match.'
+  } else if (eliminated) {
+    statusMain = 'You are out this round'
+    statusSub = 'Watch the rest of the round play out.'
+  } else if (!isPlaying) {
+    statusMain = view.phase === 'MATCH_OVER' ? 'Match over' : `Round ${view.roundNumber} over`
+    statusSub = 'Waiting for the host.'
+  } else if (activeCard != null) {
+    statusMain = `${cardName(activeCard)} · ${CARD_TAGS[activeCard]?.toLowerCase() ?? ''}`
+    statusSub = myTurn ? cardText(activeCard) : `${cardText(activeCard)} You can play it on your turn.`
+  } else if (myTurn) {
+    statusMain = 'Your turn'
+    statusSub =
+      secondsLeft != null && secondsLeft <= 10
+        ? 'Time is almost up. At 0 a random legal move is played.'
+        : forcedCard
+          ? `You must play the ${forcedCard.name} while you hold the ${forcedCard.forcedByHold.map(cardName).join(' or ')}.`
+          : 'Tap a card to read it.'
+  } else {
+    statusMain = `${nameOf(view.turnSeatId)} is thinking…`
+    statusSub = 'You can still read your cards.'
+  }
+
+  let actionLabel = 'Pick a card'
+  if (!myTurn) actionLabel = `Waiting for ${nameOf(view.turnSeatId)}`
+  else if (activeCard != null) {
+    if (noTargetAvailable) actionLabel = `Play ${cardName(activeCard)} (no effect)`
+    else if (needsTarget && !targetOk) actionLabel = 'Choose a player'
+    else if (needsGuess && !guessOk) actionLabel = 'Name a card'
+    else actionLabel = `Play ${cardName(activeCard)}`
+  }
+
+  const selfPickable = picking && seatId != null && validTargets.includes(seatId)
+  const showTray = picking && needsGuess && target != null
+
+  // Hand keys keep a card mounted when its neighbour is played, so only a new card animates in.
+  const seen = new Map<number, number>()
+  const handItems = view.hand.map((value) => {
+    const nth = seen.get(value) ?? 0
+    seen.set(value, nth + 1)
+    return { value, key: `${value}#${nth}` }
+  })
+
+  const roundWinners = view.roundWinnerSeatIds
+  const matchWinner = view.phase === 'MATCH_OVER' ? view.matchWinnerSeatId : null
+  const headline = matchWinner
+    ? `${nameOf(matchWinner)} wins the match!`
     : roundWinners.length > 1
-      ? `${roundWinners.join(' and ')} each win round ${view.roundNumber}.`
+      ? `${roundWinners.map(nameOf).join(' and ')} win the round`
       : roundWinners.length === 1
-        ? `${roundWinners[0]} wins round ${view.roundNumber}.`
-        : `Round ${view.roundNumber} over.`
+        ? roundWinners[0] === seatId
+          ? 'You won the round!'
+          : `${nameOf(roundWinners[0])} won the round`
+        : `Round ${view.roundNumber} over`
+  const shownWinners = matchWinner ? [matchWinner] : roundWinners
 
   return (
-    <section className="game love-letter">
-      <div className="game-head">
-        <h3>Love Letter</h3>
-        {onHowToPlay ? (
-          <button type="button" className="small-btn" onClick={onHowToPlay}>
-            How to play
+    <div className="tb-game">
+      <Opps count={others.length}>
+        {others.map((id) => {
+          const isTurn = isPlaying && view.turnSeatId === id
+          const isOut = view.eliminatedSeatIds.includes(id)
+          const isProtected = view.protectedSeatIds.includes(id)
+          const targetable = picking && validTargets.includes(id)
+          const targeted = picking && target === id
+          const cls = ['tb-opp', isTurn ? 'turn' : '', isOut ? 'out' : '', targetable ? 'targetable' : '', targeted ? 'targeted' : '']
+            .filter(Boolean)
+            .join(' ')
+          const states = [isOut ? 'out' : '', isProtected ? 'protected' : '', isTurn ? 'their turn' : '']
+            .filter(Boolean)
+            .join(', ')
+          return (
+            <button
+              key={id}
+              type="button"
+              className={cls}
+              aria-label={`${nameOf(id)}${states ? `, ${states}` : ''}${targetable ? ', tap to choose' : ''}`}
+              onClick={() => {
+                if (targetable) {
+                  setTarget(id)
+                  setGuess(null)
+                } else onOpenScores?.()
+              }}
+            >
+              <span className="tb-avatar-wrap">
+                {isTurn ? <TimerRing left={secondsLeft} total={LL_TURN_SECONDS} /> : null}
+                <Avatar id={id} name={nameOf(id)} />
+                {isProtected ? <span className="tb-badge">{ShieldIcon}</span> : null}
+              </span>
+              <span className="tb-opp-name">{nameOf(id)}</span>
+              <Pips count={tokensOf(id)} max={view.tokenTarget} />
+            </button>
+          )
+        })}
+      </Opps>
+
+      <section className="tb-mat" aria-label="Table">
+        <button
+          type="button"
+          className="tb-pile"
+          aria-label="Deck and discards"
+          onClick={() => setTableSheet(true)}
+        >
+          <CardBack />
+          <CardBack />
+          <CardBack />
+        </button>
+        {view.peeks.length > 0 ? (
+          <div className="tb-note">
+            <small>Only you see</small>
+            {view.peeks.map((peek) => (
+              <span key={peek.targetSeatId}>
+                {nameOf(peek.targetSeatId)}: <b>{cardName(peek.cardValue)}</b>
+              </span>
+            ))}
+          </div>
+        ) : null}
+        {view.lastPlay ? (
+          <>
+            <div className="tb-played" key={playKey}>
+              <CardFace value={view.lastPlay.cardValue} name={cardName(view.lastPlay.cardValue)} />
+            </div>
+            <p className="tb-result-line" aria-live="polite" key={`r${playKey}`}>
+              {describeLastPlay(view.lastPlay, nameOf, cardName)}
+            </p>
+          </>
+        ) : (
+          <>
+            <div className="tb-slot">Played cards land here</div>
+            <p className="tb-result-line" />
+          </>
+        )}
+        {showTray ? (
+          <div className="tb-tray">
+            <p>Name a card</p>
+            {guessValues.map((value) => (
+              <button
+                key={value}
+                type="button"
+                className={guess === value ? 'tb-chip sel' : 'tb-chip'}
+                aria-pressed={guess === value}
+                onClick={() => setGuess(value)}
+              >
+                {cardName(value)}
+              </button>
+            ))}
+          </div>
+        ) : null}
+      </section>
+
+      <section className="tb-dock">
+        <div className="tb-status" aria-live="polite">
+          {inRound && seatId ? (
+            <button
+              type="button"
+              className={selfPickable ? `tb-avatar-wrap me targetable${target === seatId ? ' targeted' : ''}` : 'tb-avatar-wrap me'}
+              disabled={!selfPickable}
+              aria-label={selfPickable ? 'Choose yourself' : nameOf(seatId)}
+              onClick={() => {
+                setTarget(seatId)
+                setGuess(null)
+              }}
+            >
+              {myTurn ? <TimerRing left={secondsLeft} total={LL_TURN_SECONDS} /> : null}
+              <Avatar id={seatId} name={nameOf(seatId)} />
+            </button>
+          ) : null}
+          <span className="tb-status-text">
+            {statusMain}
+            <small>{statusSub}</small>
+          </span>
+          {inRound && seatId ? <Pips count={tokensOf(seatId)} max={view.tokenTarget} /> : null}
+        </div>
+
+        <div className="tb-hand" role="group" aria-label="Your hand">
+          {inRound && !eliminated && isPlaying
+            ? handItems.map(({ value, key }) => {
+                const locked = myTurn && forcedValue != null && value !== forcedValue
+                const selected = activeCard === value
+                const dim = activeCard != null && !selected
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    className={`tb-hand-card${selected ? ' sel' : ''}${dim ? ' dim' : ''}${locked ? ' locked' : ''}`}
+                    onClick={() => chooseCard(value)}
+                    disabled={locked}
+                    aria-pressed={selected}
+                    aria-label={`${cardName(value)}, value ${value}`}
+                  >
+                    <CardFace value={value} name={cardName(value)} />
+                  </button>
+                )
+              })
+            : null}
+        </div>
+
+        {inRound && !eliminated && isPlaying ? (
+          <button type="button" className="tb-primary" disabled={!canSubmit} onClick={submitPlay}>
+            {actionLabel}
           </button>
         ) : null}
-      </div>
-      <WhatNow
-        phase={whatPhase}
-        line={whatLine}
-        secondsLeft={view.phase === 'PLAYING' ? secondsLeft : null}
-        totalSeconds={LL_TURN_SECONDS}
-      />
+      </section>
 
-      {view.phase === 'LOBBY' ? (
-        <p className="small">2 to 4 players take part. Extra guests watch.</p>
-      ) : null}
-
-      {view.phase !== 'LOBBY' && !inRound ? (
-        <p className="notice">You are watching this match.</p>
-      ) : null}
-
-      {view.activeSeatIds.length > 0 ? (
-        <ul className="players compact">
-          {view.activeSeatIds.map((id) => {
-            const isProtected = view.protectedSeatIds.includes(id)
-            const isOut = view.eliminatedSeatIds.includes(id)
-            const isTurn = view.phase === 'PLAYING' && view.turnSeatId === id
-            const tags = [
-              isTurn ? 'turn' : '',
-              isProtected ? 'protected' : '',
-              isOut ? 'out' : '',
-            ].filter(Boolean)
-            return (
-              <li key={id}>
-                <span className="avatar">{nameOf(id).slice(0, 1).toUpperCase()}</span>
-                <span className="grow">
-                  {nameOf(id)}
-                  {id === seatId ? ' (you)' : ''}
-                  {tags.length > 0 ? <span className="tags"> · {tags.join(' · ')}</span> : null}
-                </span>
-                <span className="chip">
-                  {view.tokens[id] ?? 0}/{view.tokenTarget}
-                </span>
-              </li>
-            )
-          })}
-        </ul>
-      ) : null}
-
-      {view.phase !== 'LOBBY' ? (
-        <p className="small">
-          Round {view.roundNumber} · Deck: {view.deckCount} cards
-          {view.setAsideCards.length > 0
-            ? ` · Set aside: ${view.setAsideCards.map((value) => cardName(value)).join(', ')}`
-            : ''}
-        </p>
-      ) : null}
-
-      {showTable ? (
-        <div className="ll-table">
-          {view.lastPlay ? (
-            <>
-              <p className="ll-table-label">{nameOf(view.lastPlay.actorSeatId)} played</p>
-              <div className="ll-table-card" key={playKey}>
-                <CardFace
-                  value={view.lastPlay.cardValue}
-                  name={cardName(view.lastPlay.cardValue)}
-                />
-              </div>
-              <p className="ll-table-result" aria-live="polite">
-                {describeLastPlay(view.lastPlay, nameOf, cardName)}
-              </p>
-            </>
-          ) : (
-            <p className="ll-table-empty">Cards played this round land here.</p>
-          )}
+      {splashRound != null ? (
+        <div className="tb-splash" aria-hidden="true">
+          <b>Round {splashRound}</b>
         </div>
       ) : null}
 
-      {view.phase === 'PLAYING' ? (
-        <>
-          {inRound && !eliminated && view.hand.length > 0 ? (
-            <div className="hand">
-              <p className="field">Your hand</p>
-              <div className="hand-cards" role="group" aria-label="Your hand">
-                {view.hand.map((value, index) => {
-                  const locked = myTurn && forcedValue != null && value !== forcedValue
-                  const selected = activeCard === value
-                  return (
-                    <button
-                      key={`${value}-${index}`}
-                      type="button"
-                      className={`ll-card-btn${selected ? ' selected' : ''}${locked ? ' locked' : ''}`}
-                      onClick={() => chooseCard(value)}
-                      disabled={locked}
-                      aria-pressed={selected}
-                      aria-label={`${cardName(value)}, value ${value}`}
-                    >
-                      <CardFace value={value} name={cardName(value)} />
-                    </button>
-                  )
-                })}
-              </div>
-              {myTurn && forcedCard ? (
-                <p className="small">
-                  You hold the {forcedCard.name} with the{' '}
-                  {forcedCard.forcedByHold.map((value) => cardName(value)).join(' or ')}. You must play
-                  the {forcedCard.name}.
-                </p>
-              ) : null}
-
-              {activeCard != null ? (
-                <div className="play-panel ll-detail">
-                  <p className="field">
-                    {cardName(activeCard)}
-                    <span className="ll-value-pill">{activeCard}</span>
-                  </p>
-                  <p className="small">{cardText(activeCard)}</p>
-                  {myTurn ? (
-                    <>
-                      {needsTarget ? (
-                        <div>
-                          <p className="field">Choose a target</p>
-                          {validTargets.length === 0 ? (
-                            <p className="notice">
-                              No player can be chosen. This card is discarded with no effect.
-                            </p>
-                          ) : (
-                            <div className="choices">
-                              {validTargets.map((id) => (
-                                <button
-                                  key={id}
-                                  type="button"
-                                  className={target === id ? 'choice selected' : 'choice'}
-                                  onClick={() => setTarget(id)}
-                                >
-                                  {nameOf(id)}
-                                  {id === seatId ? ' (you)' : ''}
-                                </button>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      ) : null}
-                      {needsGuess && validTargets.length > 0 ? (
-                        <div>
-                          <p className="field">Name a card (not Guard)</p>
-                          <div className="choices">
-                            {[2, 3, 4, 5, 6, 7, 8].map((value) => (
-                              <button
-                                key={value}
-                                type="button"
-                                className={guess === value ? 'choice selected' : 'choice'}
-                                onClick={() => setGuess(value)}
-                              >
-                                {cardName(value)}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      ) : null}
-                      <div className="row">
-                        <button type="button" className="secondary" onClick={clearSelection}>
-                          Cancel
-                        </button>
-                        <button
-                          type="button"
-                          className="primary"
-                          disabled={!canSubmit}
-                          onClick={submitPlay}
-                        >
-                          Play {cardName(activeCard)}
-                        </button>
-                      </div>
-                    </>
-                  ) : (
-                    <p className="small">
-                      You can read your cards now. You can play when it is your turn.
-                    </p>
-                  )}
-                </div>
-              ) : myTurn ? (
-                <p className="small hand-hint">Tap a card to lift it, read its rule and play it.</p>
-              ) : null}
-            </div>
-          ) : null}
-
-          {view.peeks.length > 0 ? (
-            <div className="notes">
-              <h3>Your private notes</h3>
-              <ul className="players compact">
-                {view.peeks.map((peek) => (
-                  <li key={peek.targetSeatId}>
-                    <span className="grow">
-                      {nameOf(peek.targetSeatId)}: <strong>{cardName(peek.cardValue)}</strong>
-                    </span>
-                    <span className="small">last seen</span>
-                  </li>
-                ))}
-              </ul>
-              <p className="small">A hand can change later, so a note may be out of date.</p>
-            </div>
-          ) : null}
-
-          {view.discardPile.length > 0 ? (
-            <p className="small">
-              Discards:{' '}
-              {view.discardPile.map((card) => `${nameOf(card.seatId)} ${cardName(card.cardValue)}`).join(' · ')}
-            </p>
-          ) : null}
-        </>
+      {tableSheet ? (
+        <Sheet title="Deck and discards" onClose={() => setTableSheet(false)}>
+          <ul className="tb-list">
+            <li>
+              <span>Deck</span>
+              <b>{view.deckCount} cards left</b>
+            </li>
+            {view.setAsideCards.length > 0 ? (
+              <li>
+                <span>Set aside face up</span>
+                <b>{view.setAsideCards.map((value) => cardName(value)).join(', ')}</b>
+              </li>
+            ) : null}
+          </ul>
+          <h3 className="tb-sheet-sub">Discards so far</h3>
+          {view.discardPile.length === 0 ? (
+            <p className="tb-muted">Nothing has been played yet.</p>
+          ) : (
+            <ul className="tb-list">
+              {view.discardPile.map((card, index) => (
+                <li key={`${card.seatId}-${index}`}>
+                  <span>{nameOf(card.seatId)}</span>
+                  <b>{cardName(card.cardValue)}</b>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Sheet>
       ) : null}
 
       {isResult ? (
-        <ResultOverlay
+        <ResultSheet
           eyebrow={view.phase === 'MATCH_OVER' ? 'Match over' : `Round ${view.roundNumber} over`}
-          title={resultTitle}
+          title={headline}
         >
-          {roundWinners.length > 0 ? (
-            <p className="result-line">
-              {roundWinners.join(' and ')} {roundWinners.length > 1 ? 'each gain' : 'gains'} 1 token.
-            </p>
+          {shownWinners.length > 0 ? (
+            <div className="tb-winners">
+              {shownWinners.map((id) => (
+                <span key={id} className="tb-winner">
+                  <Avatar id={id} name={nameOf(id)} className="big" />
+                  <span>{nameOf(id)}</span>
+                </span>
+              ))}
+            </div>
           ) : null}
-          <p className="small">
+          <p className="tb-muted">
             {view.roundEndReason === 'DECK_EMPTY'
               ? 'The deck ran out. Highest card in hand wins. Ties use the highest total of discarded cards.'
               : 'Only one player was left in the round.'}
           </p>
           {view.revealedHands.length > 0 ? (
-            <div className="result-hands">
+            <div className="tb-reveals">
               {view.revealedHands.map((card, index) => (
-                <div
-                  className="result-hand reveal-item"
-                  key={card.seatId}
-                  style={{ animationDelay: `${index * 90}ms` }}
-                >
-                  <div className="result-hand-card">
+                <div key={card.seatId} className="tb-reveal" style={{ animationDelay: `${index * 90}ms` }}>
+                  <div className="tb-reveal-card">
                     <CardFace value={card.cardValue} name={cardName(card.cardValue)} />
                   </div>
-                  <span className="result-hand-name">{nameOf(card.seatId)}</span>
+                  <span>{nameOf(card.seatId)}</span>
                 </div>
               ))}
             </div>
           ) : null}
+          <ul className="tb-standings">
+            {view.activeSeatIds.map((id) => {
+              const won = roundWinners.includes(id)
+              return (
+                <li key={id}>
+                  <Avatar id={id} name={nameOf(id)} />
+                  <span className="grow">
+                    {nameOf(id)}
+                    {id === seatId ? ' (you)' : ''}
+                  </span>
+                  <Pips count={tokensOf(id)} max={view.tokenTarget} newIndex={won ? tokensOf(id) - 1 : -1} />
+                </li>
+              )
+            })}
+          </ul>
           {youAreHost && onNextRound && onNewMatch ? (
-            <div className="row row-wrap result-actions">
+            <div className="tb-result-actions">
               {view.phase === 'ROUND_OVER' ? (
-                <button type="button" className="primary grow-btn" onClick={onNextRound}>
+                <button type="button" className="tb-primary" onClick={onNextRound}>
                   Next round
                 </button>
               ) : null}
               <button
                 type="button"
-                className={view.phase === 'ROUND_OVER' ? 'secondary grow-btn' : 'primary grow-btn'}
+                className={view.phase === 'ROUND_OVER' ? 'tb-ghost' : 'tb-primary'}
                 onClick={onNewMatch}
               >
                 New match
               </button>
             </div>
           ) : (
-            <p className="small">
+            <p className="tb-muted">
               {view.phase === 'ROUND_OVER'
                 ? 'Waiting for the host to start the next round.'
                 : 'Waiting for the host to start a new match.'}
             </p>
           )}
-        </ResultOverlay>
+        </ResultSheet>
       ) : null}
-    </section>
+    </div>
   )
 }
 
@@ -600,7 +535,11 @@ function describeLastPlay(
       const revealed = play.revealed ?? []
       const mine = revealed.find((card) => card.seatId === play.actorSeatId)?.cardValue
       const theirs = revealed.find((card) => card.seatId === play.targetSeatId)?.cardValue
-      const cards = ` ${actor}: ${cardName(mine)}, ${target}: ${cardName(theirs)}.`
+      // Only the two players involved receive the cards; everyone else sees the outcome.
+      const cards =
+        mine !== undefined && theirs !== undefined
+          ? ` ${actor}: ${cardName(mine)}, ${target}: ${cardName(theirs)}.`
+          : ''
       if (play.eliminatedSeatId) {
         return `${actor} played Baron on ${target}.${cards} ${nameOf(play.eliminatedSeatId)} is out.`
       }

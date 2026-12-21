@@ -7,6 +7,8 @@ import com.shitdroid.roundtable.protocol.WerewolfView
 import com.shitdroid.roundtable.protocol.WwActionKind
 import com.shitdroid.roundtable.protocol.WwActionMode
 import com.shitdroid.roundtable.protocol.WwActionView
+import com.shitdroid.roundtable.protocol.WwEventKind
+import com.shitdroid.roundtable.protocol.WwTimelineEvent
 import com.shitdroid.roundtable.protocol.WwNoteKind
 import com.shitdroid.roundtable.protocol.WwNoteView
 import com.shitdroid.roundtable.protocol.WwPhase
@@ -32,6 +34,8 @@ data class WerewolfSnapshot(
     val knownRoles: Map<String, String> = emptyMap(),
     val notes: Map<String, List<WwNoteView>> = emptyMap(),
     val acted: List<String> = emptyList(),
+    val reviewing: Map<String, List<WwNoteView>> = emptyMap(),
+    val timeline: List<WwTimelineEvent> = emptyList(),
     val votes: Map<String, String> = emptyMap(),
     val finalRoles: List<WwRoleCard> = emptyList(),
     val finalCenterRoles: List<String> = emptyList(),
@@ -94,12 +98,21 @@ class WerewolfMatch(
     private val knownRoles = linkedMapOf<String, String>()
     private val notes = linkedMapOf<String, MutableList<WwNoteView>>()
     private val acted = mutableSetOf<String>()
+
+    /** Players who acted and must read their result before the night moves on. */
+    private val reviewing = linkedMapOf<String, List<WwNoteView>>()
+    private val timeline = mutableListOf<WwTimelineEvent>()
     private val votes = linkedMapOf<String, String>()
     private var finalRoles: List<WwRoleCard> = emptyList()
     private var finalCenterRoles: List<String> = emptyList()
     private var winningSide: String? = null
     private var winnerSeatIds: List<String> = emptyList()
     private var eliminatedSeatId: String? = null
+
+    /** Back to the lobby after a match. The host's last deck is remembered for the next one. */
+    fun endMatch() {
+        clearMatchState()
+    }
 
     fun resetToLobby() {
         clearMatchState()
@@ -117,6 +130,8 @@ class WerewolfMatch(
         knownRoles.clear()
         notes.clear()
         acted.clear()
+        reviewing.clear()
+        timeline.clear()
         votes.clear()
         finalRoles = emptyList()
         finalCenterRoles = emptyList()
@@ -178,6 +193,17 @@ class WerewolfMatch(
         for (index in 0 until centerCount) {
             locations[centerId(index)] = deck[participants.size + index]
         }
+        log(WwTimelineEvent(kind = WwEventKind.DEALT))
+        val wolves = participants.filter { dealtRoles[it] == WwRole.WEREWOLF }
+        if (wolves.isNotEmpty()) {
+            log(
+                WwTimelineEvent(
+                    kind = WwEventKind.WEREWOLVES,
+                    role = WwRole.WEREWOLF,
+                    targets = wolves.map { WwTarget(it) },
+                ),
+            )
+        }
         phase = WwPhase.NIGHT
         advanceNight()
         return true
@@ -186,7 +212,7 @@ class WerewolfMatch(
     /** Marks night actions of disconnected role holders as skipped, then moves on. */
     fun skipUnavailable(connectedSeatIds: Set<String>) {
         if (phase != WwPhase.NIGHT) return
-        var changed = false
+        var changed = reviewing.keys.retainAll(connectedSeatIds)
         while (true) {
             val step = pendingStep() ?: break
             if (step.seatId in connectedSeatIds) break
@@ -204,6 +230,7 @@ class WerewolfMatch(
         val role = step.role
         if (targets.isEmpty() && role.allowSkip) {
             acted.add(seatId)
+            log(WwTimelineEvent(kind = WwEventKind.SKIPPED, seatId = seatId, role = role.id))
             advanceNight()
             return null
         }
@@ -220,10 +247,19 @@ class WerewolfMatch(
             return modes.firstOrNull()?.invalidMessage?.takeIf { it.isNotBlank() }
                 ?: "Choose a valid target."
         }
-        applyAction(seatId, mode.kind, targets)
+        val result = applyAction(seatId, mode.kind, targets)
         acted.add(seatId)
+        if (result.isNotEmpty()) reviewing[seatId] = result
         advanceNight()
         return null
+    }
+
+    /** The player has read the result of their night action. Returns false if nothing was pending. */
+    fun acknowledge(seatId: String): Boolean {
+        if (phase != WwPhase.NIGHT) return false
+        if (reviewing.remove(seatId) == null) return false
+        advanceNight()
+        return true
     }
 
     fun startVote(): Boolean {
@@ -264,10 +300,11 @@ class WerewolfMatch(
         knownRoles.remove(seatId)
         notes.remove(seatId)
         acted.remove(seatId)
+        reviewing.remove(seatId)
         votes.remove(seatId)
         votes.entries.removeAll { it.value == seatId }
         if (activeOrder.size < WW_MIN_PLAYERS) {
-            resetToLobby()
+            endMatch()
             return true
         }
         when (wasPhase) {
@@ -294,6 +331,8 @@ class WerewolfMatch(
         knownRoles = knownRoles.toMap(),
         notes = notes.mapValues { (_, value) -> value.toList() },
         acted = acted.toList(),
+        reviewing = reviewing.toMap(),
+        timeline = timeline.toList(),
         votes = votes.toMap(),
         finalRoles = finalRoles,
         finalCenterRoles = finalCenterRoles,
@@ -320,6 +359,8 @@ class WerewolfMatch(
         knownRoles.putAll(snapshot.knownRoles)
         snapshot.notes.forEach { (seatId, list) -> notes[seatId] = list.toMutableList() }
         acted.addAll(snapshot.acted)
+        reviewing.putAll(snapshot.reviewing)
+        timeline.addAll(snapshot.timeline)
         votes.putAll(snapshot.votes)
         finalRoles = snapshot.finalRoles
         finalCenterRoles = snapshot.finalCenterRoles
@@ -335,10 +376,12 @@ class WerewolfMatch(
         val privateNotes = if (viewer != null && phase != WwPhase.LOBBY && !revealed) {
             buildList {
                 if (dealtRoles[viewer] == WwRole.WEREWOLF) {
-                    activeOrder.forEach { seatId ->
-                        if (seatId != viewer && dealtRoles[seatId] == WwRole.WEREWOLF) {
-                            add(WwNoteView(kind = WwNoteKind.TEAMMATE, seatId = seatId))
-                        }
+                    // Only the dealt Werewolves learn this. A player who later holds the card does not.
+                    val mates = activeOrder.filter { it != viewer && dealtRoles[it] == WwRole.WEREWOLF }
+                    if (mates.isEmpty()) {
+                        add(WwNoteView(kind = WwNoteKind.LONE_WEREWOLF))
+                    } else {
+                        mates.forEach { add(WwNoteView(kind = WwNoteKind.TEAMMATE, seatId = it)) }
                     }
                 }
                 notes[viewer]?.let { addAll(it) }
@@ -357,6 +400,9 @@ class WerewolfMatch(
             nightStep = if (phase == WwPhase.NIGHT) step?.role?.id else null,
             role = if (viewer != null) knownRoles[viewer] else null,
             notes = privateNotes,
+            review = if (viewer != null && phase == WwPhase.NIGHT) reviewing[viewer].orEmpty() else emptyList(),
+            waitingOn = if (phase == WwPhase.NIGHT) reviewing.keys.toList() else emptyList(),
+            timeline = if (revealed) timeline.toList() else emptyList(),
             pendingAction = if (viewer != null && phase == WwPhase.NIGHT && step?.seatId == viewer) {
                 actionView(viewer, step.role)
             } else {
@@ -401,6 +447,8 @@ class WerewolfMatch(
 
     private fun pendingStep(): NightStep? {
         if (phase != WwPhase.NIGHT) return null
+        // The next role waits until everyone has read their result.
+        if (reviewing.isNotEmpty()) return null
         return activeOrder
             .mapNotNull { seatId ->
                 if (seatId in acted) return@mapNotNull null
@@ -490,37 +538,73 @@ class WerewolfMatch(
         )
     }
 
-    private fun applyAction(seatId: String, kind: String, targets: List<String>) {
+    /** Applies the action, logs it, and returns the notes the actor must read. */
+    private fun applyAction(seatId: String, kind: String, targets: List<String>): List<WwNoteView> {
+        val actorRole = dealtRoles[seatId]
+        val result = mutableListOf<WwNoteView>()
+        fun note(value: WwNoteView) {
+            addNote(seatId, value)
+            result.add(value)
+        }
         when (kind) {
             WwActionKind.INSPECT_ONE -> {
                 val target = targets.first()
-                val role = locations[target] ?: return
-                addNote(seatId, WwNoteView(kind = WwNoteKind.SAW_ROLE, seatId = target, role = role))
+                val role = locations[target] ?: return result
+                note(WwNoteView(kind = WwNoteKind.SAW_ROLE, seatId = target, role = role))
+                log(
+                    WwTimelineEvent(WwEventKind.LOOKED, seatId, actorRole, listOf(WwTarget(target)), listOf(role)),
+                )
             }
             WwActionKind.INSPECT_CENTER, WwActionKind.INSPECT_TWO_CENTER -> {
+                val seen = mutableListOf<String>()
+                val looked = mutableListOf<WwTarget>()
                 targets.forEach { target ->
                     val role = locations[target] ?: return@forEach
-                    addNote(
-                        seatId,
-                        WwNoteView(
-                            kind = WwNoteKind.SAW_ROLE,
-                            label = centerLabelForId(target),
-                            role = role,
-                        ),
-                    )
+                    val label = centerLabelForId(target)
+                    note(WwNoteView(kind = WwNoteKind.SAW_ROLE, label = label, role = role))
+                    seen.add(role)
+                    looked.add(WwTarget(target, label.orEmpty()))
                 }
+                log(WwTimelineEvent(WwEventKind.LOOKED, seatId, actorRole, looked, seen))
             }
             WwActionKind.SWAP_SELF_OTHER -> {
                 val target = targets.first()
                 swapLocations(seatId, target)
-                locations[seatId]?.let { role ->
-                    knownRoles[seatId] = role
-                    addNote(seatId, WwNoteView(kind = WwNoteKind.YOUR_CARD, role = role))
-                }
+                val role = locations[seatId] ?: return result
+                knownRoles[seatId] = role
+                note(WwNoteView(kind = WwNoteKind.ROBBED, seatId = target, role = role))
+                log(
+                    WwTimelineEvent(WwEventKind.ROBBED, seatId, actorRole, listOf(WwTarget(target)), listOf(role)),
+                )
             }
-            WwActionKind.SWAP_TWO_OTHERS -> swapLocations(targets[0], targets[1])
-            WwActionKind.SWAP_CENTER -> swapLocations(seatId, targets.first())
+            WwActionKind.SWAP_TWO_OTHERS -> {
+                swapLocations(targets[0], targets[1])
+                note(WwNoteView(kind = WwNoteKind.SWAPPED_TWO, seatId = targets[0], otherSeatId = targets[1]))
+                log(
+                    WwTimelineEvent(
+                        WwEventKind.SWAPPED_TWO,
+                        seatId,
+                        actorRole,
+                        targets.map { WwTarget(it) },
+                    ),
+                )
+            }
+            WwActionKind.SWAP_CENTER -> {
+                val target = targets.first()
+                swapLocations(seatId, target)
+                val label = centerLabelForId(target)
+                note(WwNoteView(kind = WwNoteKind.SWAPPED_CENTER, label = label))
+                log(
+                    WwTimelineEvent(
+                        WwEventKind.SWAPPED_CENTER,
+                        seatId,
+                        actorRole,
+                        listOf(WwTarget(target, label.orEmpty())),
+                    ),
+                )
+            }
         }
+        return result
     }
 
     private fun centerLabelForId(id: String): String? {
@@ -536,13 +620,23 @@ class WerewolfMatch(
         locations[second] = firstCard
     }
 
+    /** Records a night step together with where every card is after it. */
+    private fun log(event: WwTimelineEvent) {
+        timeline.add(
+            event.copy(
+                cards = activeOrder.map { WwRoleCard(it, locations[it] ?: WwRole.VILLAGER) },
+                center = (0 until centerCount).mapNotNull { locations[centerId(it)] },
+            ),
+        )
+    }
+
     private fun addNote(seatId: String, note: WwNoteView) {
         notes.getOrPut(seatId) { mutableListOf() }.add(note)
     }
 
     private fun advanceNight() {
         if (phase != WwPhase.NIGHT) return
-        if (pendingStep() == null) finishNight()
+        if (reviewing.isEmpty() && pendingStep() == null) finishNight()
     }
 
     private fun finishNight() {
@@ -554,6 +648,14 @@ class WerewolfMatch(
                 val card = locations[seatId] ?: return@forEach
                 knownRoles[seatId] = card
                 addNote(seatId, WwNoteView(kind = WwNoteKind.YOUR_CARD, role = card))
+                log(
+                    WwTimelineEvent(
+                        kind = WwEventKind.INSOMNIAC,
+                        seatId = seatId,
+                        role = role.id,
+                        seen = listOf(card),
+                    ),
+                )
             }
         }
     }
