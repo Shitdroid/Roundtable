@@ -11,6 +11,21 @@ class LoveLetterMatchTest {
     private fun game(deck: List<Int>): LoveLetterMatch = LoveLetterMatch { deck }
 
     @Test
+    fun cardCatalogCarriesRulesAndTargeting() {
+        val match = game(LlCard.FULL_DECK)
+        assertTrue(match.startMatch(listOf("a", "b")))
+        val catalog = match.viewFor("a").cardCatalog
+        assertEquals(8, catalog.size)
+        val guard = catalog.first { it.value == LlCard.GUARD }
+        assertEquals("Guard", guard.name)
+        assertTrue(guard.needsTarget && guard.needsOpponent && guard.needsGuess)
+        val prince = catalog.first { it.value == LlCard.PRINCE }
+        assertTrue(prince.needsTarget && !prince.needsOpponent && !prince.needsGuess)
+        val countess = catalog.first { it.value == LlCard.COUNTESS }
+        assertEquals(listOf(LlCard.KING, LlCard.PRINCE), countess.forcedByHold)
+    }
+
+    @Test
     fun guardHitEliminatesTargetAndAwardsToken() {
         val match = game(LlCard.FULL_DECK)
         assertTrue(match.startMatch(listOf("a", "b")))

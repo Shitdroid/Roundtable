@@ -101,8 +101,8 @@ jobs:
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
 
-      - name: Run protocol and server tests, build debug APK
-        run: ./gradlew :core:protocol:test :server:ktor:test :app-android:assembleDebug --stacktrace
+      - name: Run protocol and server tests, build debug and minified release APKs
+        run: ./gradlew :core:protocol:test :server:ktor:test :app-android:assembleDebug :app-android:assembleRelease --stacktrace
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v7

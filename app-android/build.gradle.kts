@@ -3,6 +3,28 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+val releaseKeystoreFile = providers.environmentVariable("ROUNDTABLE_KEYSTORE_FILE").orNull
+val releaseKeystorePassword = providers.environmentVariable("ROUNDTABLE_KEYSTORE_PASSWORD").orNull
+val releaseKeyAlias = providers.environmentVariable("ROUNDTABLE_KEY_ALIAS").orNull
+val releaseKeyPassword = providers.environmentVariable("ROUNDTABLE_KEY_PASSWORD").orNull
+val releaseSigningKeys = listOf(
+    releaseKeystoreFile,
+    releaseKeystorePassword,
+    releaseKeyAlias,
+    releaseKeyPassword,
+)
+val releaseSigningSet = releaseSigningKeys.filter { !it.isNullOrBlank() }
+if (releaseSigningSet.isNotEmpty() && releaseSigningSet.size != releaseSigningKeys.size) {
+    throw GradleException(
+        "Release signing needs all four variables: ROUNDTABLE_KEYSTORE_FILE, ROUNDTABLE_KEYSTORE_PASSWORD, " +
+            "ROUNDTABLE_KEY_ALIAS and ROUNDTABLE_KEY_PASSWORD.",
+    )
+}
+val releaseSigningConfigured = releaseSigningSet.size == releaseSigningKeys.size
+if (releaseSigningConfigured && !rootProject.file(releaseKeystoreFile!!).isFile) {
+    throw GradleException("ROUNDTABLE_KEYSTORE_FILE does not point to a file: $releaseKeystoreFile")
+}
+
 android {
     namespace = "com.shitdroid.roundtable"
     // Compose 1.13 requires compiling against API 37.1 or later; 37.2 is the current Android 17 QPR2 SDK.
@@ -16,14 +38,33 @@ android {
         applicationId = "com.shitdroid.roundtable"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0-spike"
+        versionCode = 2
+        versionName = "0.3.0"
+    }
+
+    signingConfigs {
+        if (releaseSigningConfigured) {
+            create("release") {
+                storeFile = rootProject.file(releaseKeystoreFile!!)
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
     }
 
     buildTypes {
         release {
-            // R8/minification is checked in a later milestone. Keep this spike debuggable.
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+            // Without the four environment variables the release build stays unsigned.
+            if (releaseSigningConfigured) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 

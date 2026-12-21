@@ -1,37 +1,44 @@
 # Roundtable
 
-Roundtable is an offline-first hub for party games. One Android phone hosts a room. Guests join from their own phone browser on the same Wi-Fi. No internet and no account are needed.
+Roundtable is an offline-first hub for party games. One Android phone runs a small local server as the **connector**. Guests join from their own phone browser on the same Wi-Fi. No internet and no account are needed.
 
-## Status (v0.2.0)
+## Status (v0.3.0)
 
-Two games are playable:
+Three games are playable:
 
 - **Secret Number.** The host starts a round and picks a hidden number from 1 to 100. Every guest guesses once. The host reveals the target and the closest guess wins. The host phone never sees the secret number until the reveal.
-- **Love Letter.** 2 to 4 players take part; extra guests watch. Private hands, private Priest notes, discards, tokens and the official card rules are implemented. Handmaid protection, the Countess rule, Baron comparison, Prince draw, deck-empty tie breaks and match targets (7 tokens for 2 players, 5 for 3, 4 for 4) all follow the official rules. The host phone has no secret card data.
+- **Love Letter.** 2 to 4 players take part; extra guests watch. Private hands, private Priest notes, discards, tokens and the official card rules are implemented. The host phone has no secret card data.
+- **Werewolf (one night).** 3 to 10 players get secret roles on their own phones. Roles: Werewolf, Seer, Robber, Troublemaker, Drunk, Insomniac, Tanner and Villager. Each match uses 3 center cards, so the host chooses a deck with 3 more cards than the number of players. A lone Werewolf may look at one center card. The Seer looks at one other player’s card or two center cards. The night runs in role order on the phones. Then the table talks and every player votes for another player or votes to skip. If the Tanner is voted out, the Tanner wins alone. If a Werewolf is voted out, the village wins. If no player holds a Werewolf and no one is voted out, the village wins; if someone is voted out instead, the village loses and no player scores. Otherwise the Werewolves win. The host phone never sees roles, night actions or votes before the reveal.
 
-Room and guest features:
+Room and connector features:
 
-- Join with a name, no account. The guest page saves your name and a reconnect token, so a reload or dropped connection rejoins the same seat on its own. Opening the link in a newer tab moves the seat to that tab.
-- The header has small buttons: **Players** opens a drawer with the connected players, **Use a different name**, and **Leave room**; **Rules** opens a drawer with the rules for the current game, card text and room help; **Theme** opens a drawer with color presets and custom background and accent colors. Text colors adjust to stay readable. The theme is saved on the device.
-- **Host controls in the browser.** For the host browser tab, the Players drawer becomes the **Host** drawer. It has game selection, start round, reveal, new round, start match, next round, new match and kick. Confirmations match the Android app. While the room is in the lobby, the host also sees a join card with a QR code, the guest link, and a **Copy link** button. The host phone only keeps the room open.
-- **Turn timer.** In Love Letter every turn has a 60 second timer, shown in the guest page. When time runs out, the server plays a random legal move (random card, random valid target, random Guard guess) for that player. This keeps the game moving when a player is disconnected.
-- **Kick.** The Android host app and the host browser tab can remove a player when no round is in play. Kick is blocked while Secret Number is in `GUESSING` or Love Letter is `PLAYING`. A kicked guest is told they were removed and loses their seat.
-- **Confirmations.** Destructive actions ask first: stopping hosting (app button and notification action), kicking a player, starting a new Love Letter match, switching away from a finished Love Letter match, revealing Secret Number with missing guesses, and leaving the room or changing name in the guest page.
-- **Private views.** Each seat gets its own view. Hands, peeks, deck and hidden cards never go to other guests or to the host phone.
+- **Several rooms on one phone.** The Android app is only the connector. Tap **New room** to open more rooms on the same server. Every room has its own code, link, QR code, game and players. Close one room without touching the others.
+- **Host role.** The first player who joins a room is its host. A host who leaves passes the role to the next player. The host browser tab gets the **Host** drawer. To play in one room, the connector taps **Play here** on that room; this link carries a private host key and makes that tab the host. In other rooms the connector does not join and the first guest is the host. Use **Play here** in one room only.
+- **Join without an account.** The guest page saves the name and a reconnect token, so a reload or dropped connection rejoins the same seat. Opening the link in a newer tab moves the seat to that tab.
+- **Invite card and sharing.** In every lobby, each player sees a card with the QR code, the room link, **Share link** and **Copy link**. The Players drawer also has a share button. Share uses the phone's share menu where it exists; otherwise the link is copied.
+- **App icon.** The Android app and the guest web page use the same round table with four seats mark. It appears in the launcher icon, the notification icon, the connector header, the browser tab, the home screen icon and the web app manifest.
+- **Header buttons.** **Players** (called **Host** for the host) opens a drawer with players, kick, the host controls, a rename form, share, the turn-alert switch and leave. **Scores** opens the scoreboards. **Rules** opens the rules for the current game. **Theme** opens color presets and custom background and accent colors; text colors adjust to stay readable, and the theme is saved on the device.
+- **Host controls in the browser.** For the room host, the drawer has game selection, Secret Number controls, Love Letter controls, Werewolf controls (deck choice, start match, start vote, finish vote, new match), kick, and reset scoreboard. Confirmations match the Android app. The host phone only keeps the rooms open.
+- **Rename in place.** A guest changes their name in the Players drawer and keeps the same seat, hand, tokens and score. A confirmation asks first.
+- **Scores saved across sessions.** Wins are counted per player and per game: Secret Number rounds, Love Letter matches and Werewolf matches. Scores are saved with the room and survive connector restarts. Each game has its own leaderboard. The room host can reset the scoreboard with a confirmation.
+- **Turn alerts.** Each guest can turn vibration on or off. The phone vibrates when it becomes their turn in Love Letter, when Werewolf needs their night action, when discussion starts, and when their vote is needed. The browser may block vibration if the phone is on silent.
+- **Turn timer (Love Letter).** Every turn has a 60 second timer. When time runs out, the server plays a random legal move for that player.
+- **Kick.** The host browser tab can remove a player when no round or match is in play. A kicked guest is told they were removed and loses their seat.
+- **Private views.** Each seat gets its own view. Hands, peeks, deck, Werewolf roles, night actions and secret numbers never go to other guests or to the host phone.
+- **Accessibility.** The web page has a skip link, focus handling in drawers and dialogs, keyboard support, visible focus rings, larger touch targets, live status text, labeled controls, `prefers-reduced-motion` support and readable theme colors. The connector app uses large buttons and labeled QR images.
 
-Not built yet:
+Not built:
 
-- More games (Werewolf and others). The rules drawer is structured so a new game can add its own rules, roles and wake order.
-- Android local-only hotspot setup. Hosting already runs in a foreground service with a wake lock, so the screen can turn off.
-- Release signing, R8/minified release validation and Play Store packaging.
-- Remote play, iOS host, custom content packs.
+- Android local-only hotspot setup. Hosting runs in a foreground service with a wake lock, so the screen can turn off.
+- Play Store upload and a real signing key. Signing is configured from environment variables; see **Release build** below.
+- Remote play, iOS host and custom content packs.
 
 ## Project layout
 
 ```
-app-android/              Android host app (Compose UI, embedded server lifecycle)
+app-android/              Android connector app (Compose UI, embedded server lifecycle)
 core/protocol/            Shared wire DTOs (pure Kotlin, kotlinx.serialization)
-server/ktor/              Ktor module: static guest files, /health, /ws and room logic
+server/ktor/              Ktor module: static guest files, /health, /qr, /ws and room logic
 web-client/               React + TypeScript + Vite guest client (own package.json + lockfile)
 gradle/libs.versions.toml Single Gradle version catalog
 .github/workflows/        CI: web-client.yml and android.yml
@@ -58,7 +65,7 @@ npm run build
 
 Output goes to `web-client/dist`. The Android build copies this folder into the APK assets and fails with a clear message when `dist/index.html` is missing.
 
-For live UI work on a desktop browser, run `npm run dev` in `web-client`. The Vite dev server proxies `/ws` to `ws://localhost:8080`.
+For live UI work on a desktop browser, run `npm run dev` in `web-client`. The Vite dev server proxies `/ws` to `ws://localhost:8080`; open a room path such as `/r/ABCD` and create the same room in the Android connector or a local server.
 
 ### 2. Run server tests and build the debug APK
 
@@ -71,27 +78,52 @@ The debug APK is written to `app-android/build/outputs/apk/debug/app-android-deb
 ### 3. Play on phones
 
 1. Install the APK on an Android phone (Android 8.0+): `adb install -r app-android/build/outputs/apk/debug/app-android-debug.apk`.
-2. Connect the host phone and the guest phones to the same Wi-Fi network.
-3. Open Roundtable on the host phone and tap **Host a room**.
+2. Connect the connector phone and the guest phones to the same Wi-Fi network.
+3. Open Roundtable on the connector phone and tap **Start hosting**.
 4. On Android 17+, allow the **local network** permission when asked. The app cannot accept guest connections without it.
-5. On a guest phone, scan the QR code or open the shown `http://<host-ip>:8080/r/<code>` link in the browser. Allow the browser's local network permission if it appears. Enter a name and tap **Join room**.
-6. To play on the host phone itself, tap **Play on this phone**. That link includes the host key, so the browser tab gets the **Host** drawer with all host controls and the lobby QR code. Do not share that link; the normal link and QR code do not contain the host key.
-7. From the host browser tab, choose a game and start a round or a match in the **Host** drawer. The host phone shows only public game state.
+5. The connector already has one room. Tap **New room** for each extra group. Every room card shows a code, link and QR code.
+6. On a guest phone, scan the room's QR code or open its `http://<connector-ip>:8080/r/<code>` link. Allow the browser's local network permission if it appears. Enter a name and tap **Join room**. The first player in that room becomes its host.
+7. To play in one room with the connector, tap **Play here** on that room card before or after others join. It opens the room with the host key in the URL fragment, so that tab is the host. Do not share that link. Use it for one room only.
+8. From the host browser tab, choose a game and use the **Host** drawer. The connector phone shows only public room state.
 
-Limits: hosting runs in a foreground service, so the screen can turn off, but Android may still restrict background network on some devices. Plain HTTP is used, so only use trusted private networks. The host phone must be reachable from guest phones; guest-isolated Wi-Fi blocks this. Guests join on the same Wi-Fi; a hotspot is a fallback if the router blocks device-to-device traffic.
+Limits: hosting runs in a foreground service, so the screen can turn off, but Android may still restrict background network on some devices. Plain HTTP is used, so only use trusted private networks. The connector phone must be reachable from guest phones; guest-isolated Wi-Fi blocks this. Guests join on the same Wi-Fi; a hotspot is a fallback if the router blocks device-to-device traffic.
+
+## Release build
+
+Release builds enable R8 code shrinking and resource shrinking. Signing is read from four environment variables and is never stored in the repository:
+
+- `ROUNDTABLE_KEYSTORE_FILE`: path to the keystore file.
+- `ROUNDTABLE_KEYSTORE_PASSWORD`: keystore password.
+- `ROUNDTABLE_KEY_ALIAS`: key alias.
+- `ROUNDTABLE_KEY_PASSWORD`: key password.
+
+When all four are set, `assembleRelease` and `bundleRelease` produce signed artifacts. When none are set, the release build is still minified and validated but stays unsigned. Setting only some of the four stops the build with a clear message.
+
+```bash
+export ROUNDTABLE_KEYSTORE_FILE=/secure/path/roundtable-release.jks
+export ROUNDTABLE_KEYSTORE_PASSWORD=...
+export ROUNDTABLE_KEY_ALIAS=roundtable
+export ROUNDTABLE_KEY_PASSWORD=...
+
+./gradlew :app-android:assembleRelease :app-android:bundleRelease
+```
+
+Outputs: `app-android/build/outputs/apk/release/app-android-release.apk` and `app-android/build/outputs/bundle/release/app-android-release.aab`. Uploading the bundle to Play Console needs your Play account and is not automated here. Keep the keystore and passwords out of git; `.gitignore` covers `*.jks` and `*.keystore`.
 
 ## Testing
 
-- JVM server tests in `server/ktor/src/test` cover `/health`, bundle serving, the QR image route, CSP headers, join and roster broadcasts, input errors, origin rejection, per-seat Love Letter privacy and reconnect, the Love Letter rules engine (including random auto-play and seat removal), the turn timer, host/guest kick rules, and host actions from the host browser tab.
+- JVM server tests in `server/ktor/src/test` cover `/health`, bundle serving, the QR image route, CSP headers, join and roster broadcasts, input errors, origin rejection, per-seat Love Letter privacy and reconnect, the Love Letter rules engine, the turn timer, host/guest kick rules, host actions from the host browser tab, multiple rooms on one server, first-player host role and host handover, rename, scoreboard counting and restore, and Werewolf privacy plus the Werewolf rules engine (decks with 3 center cards, night order, swaps, lone Werewolf center look, Seer center choice, Insomniac, Tanner, skip votes, no-Werewolf wins, voting, ties and absent votes).
+- `ProtocolContractTest` reads `web-client/src/protocol.ts` and fails when the Kotlin and TypeScript protocols drift apart: shared constants, game ids, actions, message types and message or view fields.
+- The server tests also check icon and web manifest serving, server-sent Love Letter card data, server-sent Werewolf outcome text and host phase labels.
 - Web client checks: `npm run typecheck` and `npm run build`.
-- CI runs both on every push and pull request that touches the related files.
+- CI runs the tests, typecheck and build, builds the debug APK and validates a minified release APK on every push and pull request that touches the related files.
 
 ## CI and dependency updates
 
 Two workflows keep the apps independent:
 
 - `.github/workflows/web-client.yml` installs from `web-client/package-lock.json`, type-checks and builds the guest client.
-- `.github/workflows/android.yml` first builds the guest client from its lockfile, then runs Gradle server tests and builds the debug APK. It uploads the APK as a workflow artifact.
+- `.github/workflows/android.yml` first builds the guest client from its lockfile, then runs Gradle server tests and builds the debug and minified release APKs. It uploads the debug APK as a workflow artifact.
 
 Each app owns its dependencies:
 
@@ -108,8 +140,9 @@ To update on purpose:
 ## Security notes
 
 - Guests get a random reconnect token stored in the browser. Tokens are not guessable and a kicked or left seat's token no longer exists.
-- The host key is generated per room and lives only in the host phone's memory. It is passed to the host browser tab in the URL fragment (`#host=...`), kept in that tab's session storage and removed from the address bar. Only a seat that joined with the host key can send `KICK` or `HOST_ACTION`.
-- The WebSocket rejects an `Origin` header that does not match the host, limits frames to 64 KiB and caps the room at 20 seats.
+- A new room's first joined seat is host. A connector **Play here** link carries a per-room host key in the URL fragment (`#host=...`); the tab keeps it in session storage and removes it from the address bar. Joining with that key claims the host role for that room. Only a host seat can send `KICK` or `HOST_ACTION`.
+- Each room has its own WebSocket path (`/ws/<roomId>`). The WebSocket rejects an `Origin` header that does not match the host, limits frames to 64 KiB and caps a room at 20 seats.
 - The guest page is served with a strict Content-Security-Policy and no external assets.
 - Local network HTTP is unencrypted. Do not use it on public or untrusted networks, and do not expose port 8080 to the internet.
-- The host phone never receives hidden game data: hands, peeks, deck and secret numbers are only sent to the seats allowed to see them.
+- The host phone never receives hidden game data: hands, peeks, deck, Werewolf roles, night actions and secret numbers are only sent to the seats allowed to see them. Connector snapshots on disk hold the data needed to restore a room after a restart; the connector UI does not show it.
+- Scores key on a random browser player id. Renaming keeps the score. Clearing browser storage creates a new score identity.
