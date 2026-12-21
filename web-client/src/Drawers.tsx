@@ -54,7 +54,7 @@ const FOCUSABLE =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
 /** Keeps keyboard focus inside the panel and returns it when the panel closes. */
-function useFocusTrap(ref: RefObject<HTMLElement | null>) {
+export function useFocusTrap(ref: RefObject<HTMLElement | null>) {
   useEffect(() => {
     const node = ref.current
     if (!node) return
@@ -87,7 +87,7 @@ function useFocusTrap(ref: RefObject<HTMLElement | null>) {
   }, [ref])
 }
 
-function useEscape(onClose: () => void) {
+export function useEscape(onClose: () => void) {
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
       if (event.key === 'Escape') onClose()
@@ -139,6 +139,21 @@ function GameOption({
   )
 }
 
+/** True when the host's Werewolf deck fits the connected players and has a Werewolf. */
+export function werewolfDeckReady(ww: WerewolfView | null, playerCount: number): boolean {
+  if (!ww || ww.phase !== 'LOBBY') return false
+  const participants = Math.min(playerCount, WW_MAX_PLAYERS)
+  const playerCards = ww.deckRoles.length - WW_MAX_CENTER
+  return (
+    ww.centerCount === WW_MAX_CENTER &&
+    participants >= WW_MIN_PLAYERS &&
+    ww.deckRoles.length === participants + WW_MAX_CENTER &&
+    playerCards >= WW_MIN_PLAYERS &&
+    playerCards <= WW_MAX_PLAYERS &&
+    ww.deckRoles.includes('WEREWOLF')
+  )
+}
+
 function HostControlsSection({ host }: { host: HostControls }) {
   const ll = host.loveLetter
   const llPhase = ll?.phase ?? 'LOBBY'
@@ -170,15 +185,7 @@ function HostControlsSection({ host }: { host: HostControls }) {
   const wwPlayerCards = (ww?.deckRoles.length ?? 0) - wwCenterCount
   const wwParticipants = Math.min(host.playerCount, WW_MAX_PLAYERS)
   const wwCardsNeeded = wwParticipants + wwCenterCount
-  const wwDeckOk =
-    wwPhase === 'LOBBY' &&
-    ww != null &&
-    ww.centerCount === wwCenterCount &&
-    wwParticipants >= WW_MIN_PLAYERS &&
-    ww.deckRoles.length === wwCardsNeeded &&
-    wwPlayerCards >= WW_MIN_PLAYERS &&
-    wwPlayerCards <= WW_MAX_PLAYERS &&
-    (wwCounts.WEREWOLF ?? 0) >= 1
+  const wwDeckOk = werewolfDeckReady(ww, host.playerCount)
 
   function changeRoleCount(roleId: string, delta: number) {
     if (!ww) return

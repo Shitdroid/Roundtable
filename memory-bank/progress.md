@@ -32,6 +32,16 @@ Visual choices confirmed by the user:
 - [x] Step 2: "What now?" banner in all three games, simple Werewolf night screen (uncommitted)
 - [x] Step 3: full-screen result overlays (Love Letter, Werewolf), "How to play" first in the Rules drawer, Secret Number stage (slider + −/+ picker, number line reveal), motion, design pass (uncommitted)
 
+## Table redesign (direction approved by the user: warm and tactile, game first)
+
+Goals: the game is the centre of attention; no persistent round counter or scorecard (round shows as a splash, scores live in the menu or a tap on an avatar, hearts under avatars stay); card name at the top of the card; one radius/spacing/type rhythm; cozy paper-and-felt look.
+
+- [x] Step 1: Love Letter in play (shell, table, hand, result sheet, menu), uncommitted
+- [x] Werewolf on the table layout (night skin, role cards, vote on avatars), uncommitted
+- [ ] Step 2b: Secret Number still on the old page layout; move it to the table
+- [x] Step 3: lobby (`Lobby.tsx`) and join (`JoinScreen.tsx`) screens, uncommitted. The old page shell remains only for Secret Number in play
+- [ ] Step 4: let the Theme drawer choose between table skins (walnut, parchment, evening); bundle a serif font
+
 ## Next
 
 - Build the Android app when an Android SDK is available and check the launcher, round/monochrome icons and header mark on a device.
